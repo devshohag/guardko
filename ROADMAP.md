@@ -4,7 +4,7 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 
 ---
 
-## [ ] Phase 1.1 — Monorepo Skeleton & Shared Contracts
+## [x] Phase 1.1 — Monorepo Skeleton & Shared Contracts
 **Goal:** Initialize clean repo structure (`services/brain-gateway`, `apps/vps-agent`, `apps/desktop-win`, `packages/contracts`) and TypeScript schemas for Action, Event, Character Sync, and the 12 V1 tools.
 **Acceptance Criteria:**
 - Clean folder structure with `.gitignore`, `.env.example`, and strict `tsconfig.json`.
