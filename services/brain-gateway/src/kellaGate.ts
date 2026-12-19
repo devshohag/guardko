@@ -119,7 +119,10 @@ export class KellaGate {
     if (tool.risk !== "CONFIRMED") {
       return { ok: false, reason: `${tool.id} is ${tool.risk}; approval tokens are only for CONFIRMED tools` };
     }
-    const expiresAt = new Date(this.#now() + this.#tokens.ttlMs).toISOString();
+    // Single timestamp for the audit entry and the token itself, so the
+    // audited expires_at can never diverge from the token's exp.
+    const issuedAtMs = this.#now();
+    const expiresAt = new Date(issuedAtMs + this.#tokens.ttlMs).toISOString();
     const auditError = this.#audit(
       tool,
       "APPROVAL_ISSUED",
@@ -132,7 +135,7 @@ export class KellaGate {
         reason: `audit log write failed; approval token not issued (fail-closed): ${auditError}`,
       };
     }
-    const issued = this.#tokens.issue(tool.id, action.params);
+    const issued = this.#tokens.issue(tool.id, action.params, issuedAtMs);
     return { ok: true, reason: "approval token issued", ...issued };
   }
 
@@ -204,14 +207,16 @@ export class KellaGate {
       };
     } catch (error) {
       const message = this.#redact(safeErrorMessage(error), action.approval_token);
-      this.#audit(tool, "ALLOW", `execution error: ${message}`, action.params);
+      const executionAuditError = this.#audit(
+        tool, "ALLOW", `execution error: ${message}`, action.params);
+      const surfacedAuditError = executionAuditError ?? auditError;
       return {
         decision: "ALLOW",
         reason: `${tool.risk} action allowed but executor failed`,
         tool_id: tool.id,
         risk_tier: tool.risk,
         execution_error: message,
-        ...(auditError ? { audit_error: auditError } : {}),
+        ...(surfacedAuditError ? { audit_error: surfacedAuditError } : {}),
       };
     }
   }

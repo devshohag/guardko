@@ -21,6 +21,9 @@ the executor callback runs only on `ALLOW`.
   injected secret (env `KELLA_APPROVAL_SECRET`, never hardcoded), 60-second
   expiry, single-use nonce, bound to `tool_id` + canonical params hash.
   Issue one via `gate.requestApproval(action)` after a real human confirm.
+  In production use a **32-byte / 256-bit random secret** (e.g.
+  `openssl rand -hex 32`); the enforced 16-character minimum is only a
+  floor, not a recommendation.
 - **Sanitization** (`src/sanitize.ts`, OWASP ASI01/ASI05): dangerous-pattern
   denylist (`rm -rf`, pipe-to-shell, `/etc/shadow`, command substitution,
   chaining, traversal, …) plus a strict allowlist format per param

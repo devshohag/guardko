@@ -73,7 +73,7 @@ export class ApprovalTokenService {
     this.#secret = options.secret;
     this.#now = options.now ?? Date.now;
     this.#ttlMs = options.ttlMs ?? APPROVAL_TOKEN_TTL_MS;
-    if (this.#ttlMs <= 0 || this.#ttlMs > APPROVAL_TOKEN_TTL_MS) {
+    if (!Number.isFinite(this.#ttlMs) || this.#ttlMs <= 0 || this.#ttlMs > APPROVAL_TOKEN_TTL_MS) {
       throw new Error("approval token TTL must be within 1..60000 ms (spec: 60 seconds)");
     }
   }
@@ -82,7 +82,11 @@ export class ApprovalTokenService {
     return this.#ttlMs;
   }
 
-  issue(toolId: string, params: Readonly<Record<string, unknown>>): {
+  issue(
+    toolId: string,
+    params: Readonly<Record<string, unknown>>,
+    issuedAtMs: number = this.#now(),
+  ): {
     readonly approval_token: string;
     readonly expires_at: string;
   } {
@@ -94,7 +98,7 @@ export class ApprovalTokenService {
     const payload: ApprovalTokenPayload = {
       tool_id: toolId,
       params_hash: paramsHash,
-      exp: this.#now() + this.#ttlMs,
+      exp: issuedAtMs + this.#ttlMs,
       nonce: randomBytes(16).toString("hex"),
     };
     const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");

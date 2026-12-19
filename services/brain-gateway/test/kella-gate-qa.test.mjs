@@ -241,3 +241,85 @@ describe("QA5: denylist false positives and format tightening", () => {
     assert.equal(r.decision, "ALLOW");
   });
 });
+
+describe("Gemini review minors: token/audit polish", () => {
+  test("whitespace/empty approval_token on CONFIRMED tool is DENY, not NEEDS_APPROVAL", async () => {
+    const { gate } = makeGate();
+    let calls = 0;
+    for (const approval_token of ["", "   ", "\t\n"]) {
+      const r = await gate.execute(blockIp({ approval_token }), async () => { calls += 1; });
+      assert.equal(r.decision, "DENY", JSON.stringify(approval_token));
+    }
+    assert.equal(calls, 0);
+  });
+
+  test("concurrent double-execute with same valid token: one ALLOW, executor once", async () => {
+    const { gate } = makeGate();
+    const { approval_token } = gate.requestApproval(blockIp());
+    let calls = 0;
+    const executor = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return "blocked";
+    };
+    const results = await Promise.all([
+      gate.execute(blockIp({ approval_token }), executor),
+      gate.execute(blockIp({ approval_token }), executor),
+    ]);
+    assert.deepEqual(results.map((r) => r.decision).sort(), ["ALLOW", "DENY"]);
+    assert.equal(calls, 1);
+  });
+
+  test("requestApproval uses one timestamp for audit expires_at and token exp", () => {
+    const auditLog = new InMemoryAuditLog();
+    let tick = 1_700_000_000_000;
+    const gate = new KellaGate({
+      secret: SECRET,
+      auditLog,
+      now: () => { const value = tick; tick += 1; return value; },
+    });
+    const issued = gate.requestApproval(blockIp());
+    assert.equal(issued.ok, true);
+    const entry = auditLog.entries().at(-1);
+    assert.ok(entry.reason.includes(`expires_at=${issued.expires_at}`), entry.reason);
+    const payload = JSON.parse(
+      Buffer.from(issued.approval_token.split(".")[1], "base64url").toString("utf8"));
+    assert.equal(payload.exp, Date.parse(issued.expires_at));
+  });
+
+  test("non-finite token TTL is rejected", () => {
+    for (const tokenTtlMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.throws(
+        () => new KellaGate({ secret: SECRET, auditLog: new InMemoryAuditLog(), tokenTtlMs }),
+        /TTL/,
+        String(tokenTtlMs),
+      );
+    }
+  });
+
+  test("executor-error audit failure is surfaced, with pre-execution fallback", async () => {
+    const failingOn = (failCalls) => {
+      let appends = 0;
+      return {
+        append() {
+          appends += 1;
+          if (failCalls.includes(appends)) throw new Error(`audit down #${appends}`);
+        },
+      };
+    };
+    const silent = { tool_id: "vps.metrics", risk_tier: "SILENT", params: {} };
+    const boom = async () => { throw new Error("executor boom"); };
+
+    // Pre-execution audit ok, execution-error audit fails -> surface the latter.
+    const gateA = new KellaGate({ secret: SECRET, auditLog: failingOn([2]) });
+    const rA = await gateA.execute(silent, boom);
+    assert.equal(rA.execution_error, "executor boom");
+    assert.match(rA.audit_error, /audit down #2/);
+
+    // Pre-execution audit fails, execution-error audit ok -> keep the former.
+    const gateB = new KellaGate({ secret: SECRET, auditLog: failingOn([1]) });
+    const rB = await gateB.execute(silent, boom);
+    assert.equal(rB.execution_error, "executor boom");
+    assert.match(rB.audit_error, /audit down #1/);
+  });
+});
