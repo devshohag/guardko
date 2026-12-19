@@ -11,7 +11,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p packages/contracts/tsconfig.json && tsc -p services/brain-gateway/tsconfig.json",
-    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs"
+    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs services/brain-gateway/test/brain-api.test.mjs services/brain-gateway/test/brain-api-qa.test.mjs"
   },
   "type": "module",
   "version": "0.1.0",

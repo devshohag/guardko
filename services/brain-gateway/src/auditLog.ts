@@ -13,7 +13,7 @@
  * SILENT read-only actions may still run, with the audit failure surfaced
  * in the gate result instead of being silently swallowed.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type GateDecisionKind = "ALLOW" | "DENY" | "NEEDS_APPROVAL" | "APPROVAL_ISSUED";
@@ -31,6 +31,9 @@ export interface AuditEntry {
   readonly params_hash: string | null;
   readonly param_keys: readonly string[];
 }
+
+/** readRecent never reads more than this many tail bytes of the log. */
+export const AUDIT_TAIL_MAX_BYTES = 1024 * 1024;
 
 export interface AuditLog {
   /** Append one entry durably. Throws on write failure (fail-closed). */
@@ -51,6 +54,49 @@ export class FileAuditLog implements AuditLog {
 
   append(entry: AuditEntry): void {
     appendFileSync(this.#path, `${JSON.stringify(entry)}\n`, "utf8");
+  }
+
+  /**
+   * Most recent entries (oldest first), for GET /v1/audit. Reads only
+   * the last `maxTailBytes` (default 1MB) of the file, so a huge log
+   * cannot blow up memory/latency; a partial first line from the tail
+   * cut is discarded. Corrupt lines are skipped.
+   */
+  readRecent(limit = 50, maxTailBytes = AUDIT_TAIL_MAX_BYTES): AuditEntry[] {
+    let raw: string;
+    let fd: number;
+    try {
+      fd = openSync(this.#path, "r");
+    } catch {
+      return [];
+    }
+    try {
+      const size = fstatSync(fd).size;
+      if (size === 0) return [];
+      const tailBytes = Math.max(1, Math.min(Math.floor(maxTailBytes) || AUDIT_TAIL_MAX_BYTES, size));
+      const start = size - tailBytes;
+      const buffer = Buffer.alloc(tailBytes);
+      const read = readSync(fd, buffer, 0, tailBytes, start);
+      raw = buffer.subarray(0, read).toString("utf8");
+      if (start > 0) {
+        const firstNewline = raw.indexOf("\n");
+        raw = firstNewline === -1 ? "" : raw.slice(firstNewline + 1);
+      }
+    } catch {
+      return [];
+    } finally {
+      closeSync(fd);
+    }
+    const entries: AuditEntry[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        entries.push(JSON.parse(line) as AuditEntry);
+      } catch {
+        // Skip a torn/corrupt line rather than fail the whole read.
+      }
+    }
+    return entries.slice(-Math.max(1, limit));
   }
 }
 
