@@ -18,7 +18,7 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 - `CONFIRMED` tools cannot execute without consuming a valid, unexpired `approval_token`.
 - Unit tests cover all 4 tiers, expired tokens, replay attempts, and injection payloads.
 
-## [ ] Phase 1.3 — 24/7 Cloud Brain Gateway API & Event Bus
+## [x] Phase 1.3 — 24/7 Cloud Brain Gateway API & Event Bus
 **Goal:** HTTP/WebSocket gateway exposing `/health`, `/v1/tools`, `/v1/execute`, `/v1/approve/:id`, `/v1/events/ingest`, `/v1/character/state`, `/v1/chat`, and `/v1/audit`, plus offline catch-up brief queue.
 **Acceptance Criteria:**
 - API authentication via Bearer secret (no unauthenticated write endpoints).
