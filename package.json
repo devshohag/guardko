@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p packages/contracts/tsconfig.json && tsc -p services/brain-gateway/tsconfig.json",
-    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs"
+    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs"
   },
   "type": "module",
   "version": "0.1.0",

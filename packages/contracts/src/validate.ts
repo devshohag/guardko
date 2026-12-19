@@ -13,6 +13,8 @@
  *
  * On success a defensive copy is returned, never the caller's object, so
  * mutating the input after validation cannot change the validated value.
+ * String values in the copy are trimmed, so the validated value is
+ * canonical (no padded params or approval_token reaching Phase 1.2).
  */
 import {
   CHARACTER_MOODS,
@@ -41,6 +43,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Canonical form for validated strings: padding never survives. */
+function trimmed(value: unknown): string {
+  return (value as string).trim();
+}
+
+function trimStringRecord(params: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(params).map(([key, value]) => [key, trimmed(value)]),
+  );
 }
 
 function isIsoTimestamp(value: unknown): value is string {
@@ -96,7 +109,7 @@ function validateToolParams(
   if (
     tool.id === "wp.backup_or_update_site" &&
     isNonEmptyString(params.operation) &&
-    !WP_OPERATIONS.includes(params.operation)
+    !WP_OPERATIONS.includes(params.operation.trim())
   ) {
     errors.push(`${path}.operation must be one of: backup, update`);
   }
@@ -107,49 +120,45 @@ export function validateActionContract(input: unknown): ValidationResult<ActionC
   if (!isRecord(input)) return { ok: false, errors: ["action must be an object"] };
   rejectUnknownKeys(input, ["tool_id", "risk_tier", "params", "approval_token"], errors);
 
-  if (!isToolId(input.tool_id)) {
-    errors.push(`unknown tool_id: ${String(input.tool_id)}`);
-    return { ok: false, errors };
-  }
-  const tool = getTool(input.tool_id);
-  if (!tool) return { ok: false, errors: [`unknown tool_id: ${input.tool_id}`] };
+  // Snapshot fields once; accumulate every independent error in one pass,
+  // even when tool_id is unknown (tier-match/param checks need a known tool).
+  const toolId = input.tool_id;
+  const riskTier = input.risk_tier;
+  const params = input.params;
+  const approvalToken = input.approval_token;
 
-  if (
-    typeof input.risk_tier !== "string" ||
-    !RISK_TIERS.includes(input.risk_tier as RiskTier)
-  ) {
-    errors.push(`invalid risk_tier: ${String(input.risk_tier)}`);
-  } else if (input.risk_tier !== tool.risk) {
+  const tool = isToolId(toolId) ? getTool(toolId) : undefined;
+  if (!tool) errors.push(`unknown tool_id: ${String(toolId)}`);
+
+  if (typeof riskTier !== "string" || !RISK_TIERS.includes(riskTier as RiskTier)) {
+    errors.push(`invalid risk_tier: ${String(riskTier)}`);
+  } else if (tool && riskTier !== tool.risk) {
     // Locked tier: e.g. kella.block_ip can never be submitted as SILENT.
     errors.push(
-      `risk_tier ${input.risk_tier} does not match locked tier ${tool.risk} for ${tool.id}`,
+      `risk_tier ${riskTier} does not match locked tier ${tool.risk} for ${tool.id}`,
     );
   }
 
-  if (!isRecord(input.params)) {
+  if (!isRecord(params)) {
     errors.push("params must be an object");
-  } else {
-    validateToolParams(tool, input.params, errors, "params");
+  } else if (tool) {
+    validateToolParams(tool, params, errors, "params");
   }
 
-  if (tool.risk === "CONFIRMED" && !isNonEmptyString(input.approval_token)) {
+  if (tool?.risk === "CONFIRMED" && !isNonEmptyString(approvalToken)) {
     errors.push(`approval_token is required for CONFIRMED tool ${tool.id}`);
-  }
-  if (input.approval_token !== undefined && !isNonEmptyString(input.approval_token)) {
+  } else if (approvalToken !== undefined && !isNonEmptyString(approvalToken)) {
     errors.push("approval_token must be a non-empty string when present");
   }
 
-  if (errors.length > 0) return { ok: false, errors };
-  const params = input.params as Record<string, string>;
+  if (errors.length > 0 || !tool) return { ok: false, errors };
   return {
     ok: true,
     value: {
       tool_id: tool.id,
       risk_tier: tool.risk,
-      params: { ...params },
-      ...(input.approval_token !== undefined
-        ? { approval_token: input.approval_token as string }
-        : {}),
+      params: trimStringRecord(params as Record<string, unknown>),
+      ...(approvalToken !== undefined ? { approval_token: trimmed(approvalToken) } : {}),
     },
   };
 }
@@ -194,12 +203,12 @@ export function validateEventContract(input: unknown): ValidationResult<EventCon
   return {
     ok: true,
     value: {
-      source: input.source as string,
+      source: trimmed(input.source),
       severity: input.severity as EventSeverity,
-      summary: input.summary as string,
+      summary: trimmed(input.summary),
       ...(suggestedTool ? { suggested_tool_id: suggestedTool.id } : {}),
       ...(input.suggested_params !== undefined
-        ? { suggested_params: { ...(input.suggested_params as Record<string, string>) } }
+        ? { suggested_params: trimStringRecord(input.suggested_params as Record<string, unknown>) }
         : {}),
     },
   };
@@ -243,9 +252,9 @@ export function validateCharacterSyncContract(
         errors.push(`${at}.expires_at must be a valid ISO-8601 timestamp`);
       }
       pendingApprovals.push({
-        id: item.id as string,
+        id: isNonEmptyString(item.id) ? item.id.trim() : (item.id as string),
         tool_id: item.tool_id as PendingApproval["tool_id"],
-        summary: item.summary as string,
+        summary: isNonEmptyString(item.summary) ? item.summary.trim() : (item.summary as string),
         expires_at: item.expires_at as string,
       });
     });
@@ -274,7 +283,7 @@ export function validateCharacterSyncContract(
       }
       offlineBrief.push({
         severity: item.severity as EventSeverity,
-        summary: item.summary as string,
+        summary: isNonEmptyString(item.summary) ? item.summary.trim() : (item.summary as string),
         created_at: item.created_at as string,
       });
     });
@@ -285,7 +294,7 @@ export function validateCharacterSyncContract(
     ok: true,
     value: {
       mood: input.mood as CharacterSyncContract["mood"],
-      bubble_text: input.bubble_text as string,
+      bubble_text: trimmed(input.bubble_text),
       pending_approvals: pendingApprovals,
       offline_brief: offlineBrief,
     },
