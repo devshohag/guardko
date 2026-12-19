@@ -1,0 +1,59 @@
+# GUARDKO — Phase-by-Phase Roadmap & Acceptance Criteria
+
+Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (Tech Lead) approves `review_pack.txt`.
+
+---
+
+## [ ] Phase 1.1 — Monorepo Skeleton & Shared Contracts
+**Goal:** Initialize clean repo structure (`services/brain-gateway`, `apps/vps-agent`, `apps/desktop-win`, `packages/contracts`) and TypeScript schemas for Action, Event, Character Sync, and the 12 V1 tools.
+**Acceptance Criteria:**
+- Clean folder structure with `.gitignore`, `.env.example`, and strict `tsconfig.json`.
+- Exact 12 V1 tools defined with `id`, `source`, `risk`, and `requiredParams`.
+- `npm run build` and `npm test` pass with zero errors.
+
+## [ ] Phase 1.2 — Kella 4-Tier Policy Gate & Audit Log
+**Goal:** Build `kellaGate.ts` enforcing `SILENT`, `LOGGED`, `CONFIRMED`, `BLOCKED`, OWASP ASI01/ASI05 parameter sanitization, 60-second single-use approval tokens, and persistent audit logging.
+**Acceptance Criteria:**
+- Unknown tools and dangerous patterns (`rm -rf`, `| bash`, `/etc/shadow`, etc.) return `DENY`.
+- `CONFIRMED` tools cannot execute without consuming a valid, unexpired `approval_token`.
+- Unit tests cover all 4 tiers, expired tokens, replay attempts, and injection payloads.
+
+## [ ] Phase 1.3 — 24/7 Cloud Brain Gateway API & Event Bus
+**Goal:** HTTP/WebSocket gateway exposing `/health`, `/v1/tools`, `/v1/execute`, `/v1/approve/:id`, `/v1/events/ingest`, `/v1/character/state`, `/v1/chat`, and `/v1/audit`, plus offline catch-up brief queue.
+**Acceptance Criteria:**
+- API authentication via Bearer secret (no unauthenticated write endpoints).
+- Ingesting a `critical` event switches character mood to `alert` and queues an offline brief entry.
+- Full integration tests pass.
+
+## [ ] Phase 1.4 — Linux VPS Headless Daemon (Go)
+**Goal:** Lightweight Go daemon (`apps/vps-agent`) reading CPU/RAM/Disk metrics, tailing allowlisted `systemd` logs, restarting allowlisted services only with signed approval, and pushing critical alerts to Cloud Brain.
+**Acceptance Criteria:**
+- Hardcoded allowlist of services only (`nginx`, `postfix`, `dovecot`, `docker`, `mysql`, `mariadb`, `php8.3-fpm`).
+- Zero raw shell execution (`sh -c` forbidden).
+- Hardened `guardko-agent.service` included; `go test ./...` and Linux `amd64` build pass.
+
+## [ ] Phase 1.5 — V1 Product Connectors (Kella, WP/Manage Panel, Email Monitor)
+**Goal:** Wire real/adapter HTTP clients for the 9 product tools with timeout, retry, and mock mode for safe local testing.
+**Acceptance Criteria:**
+- All 9 product tools route through Kella Policy Gate before calling external APIs.
+- Mock mode works offline for automated tests.
+
+## [ ] Phase 1.6 — Windows Corner Companion (Tauri v2)
+**Goal:** Transparent, always-on-top Tauri v2 desktop app docked at bottom-right with the 5-state Guardian Fox, floating Voice & Chat Drawer, inline 60s Confirm Card, and Double-`Esc` emergency stop.
+**Acceptance Criteria:**
+- Live syncs with Cloud Brain WebSocket/polling.
+- Spoken/typed input stays in persistent chat bubbles; Silent Mode toggle works.
+- Double-`Esc` immediately cancels active work.
+
+## [ ] Phase 1.7 — Mobile PWA & WhatsApp Offline Escalation
+**Goal:** Installable mobile PWA screen + WhatsApp webhook dispatcher when Windows client is offline, with 1-tap `Approve / Dismiss`.
+**Acceptance Criteria:**
+- When desktop heartbeat is offline, critical alerts dispatch to WhatsApp/PWA.
+- Approving from mobile executes the pending action and updates Catch-up Brief.
+
+---
+
+## Copy-Paste Starter Prompt for Muse (Phase 1.1)
+> Read `GUARDKO_SPEC.md`, `ROADMAP.md`, and `AGENT_RULES.md` completely first.
+> Implement **ONLY Phase 1.1 (Monorepo Skeleton & Shared Contracts)**—do not start Phase 1.2 yet.
+> Make sure TypeScript compiles cleanly and unit tests pass for the 12 V1 tool definitions and schemas. When done, stop and list every file you created so I can run `review.bat` for Tech Lead review.
