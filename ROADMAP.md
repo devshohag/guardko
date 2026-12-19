@@ -11,7 +11,7 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 - Exact 12 V1 tools defined with `id`, `source`, `risk`, and `requiredParams`.
 - `npm run build` and `npm test` pass with zero errors.
 
-## [ ] Phase 1.2 — Kella 4-Tier Policy Gate & Audit Log
+## [x] Phase 1.2 — Kella 4-Tier Policy Gate & Audit Log
 **Goal:** Build `kellaGate.ts` enforcing `SILENT`, `LOGGED`, `CONFIRMED`, `BLOCKED`, OWASP ASI01/ASI05 parameter sanitization, 60-second single-use approval tokens, and persistent audit logging.
 **Acceptance Criteria:**
 - Unknown tools and dangerous patterns (`rm -rf`, `| bash`, `/etc/shadow`, etc.) return `DENY`.
