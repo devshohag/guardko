@@ -1,0 +1,148 @@
+/**
+ * Parameter sanitization for the Kella Policy Gate (OWASP ASI01/ASI05:
+ * agent goal hijack / unexpected code execution).
+ *
+ * Two layers, both must pass:
+ * 1. Dangerous-pattern denylist — destructive shell patterns, pipe-to-shell,
+ *    command substitution, credential paths, traversal. A hit is BLOCKED.
+ * 2. Per-param allowlist format — every V1 param has a strict shape
+ *    (IP, domain, site_id, service, operation enum), so shell metacharacters
+ *    can never reach a connector or the VPS daemon even if a pattern is
+ *    missed by layer 1.
+ *
+ * Legitimate values (IPs incl. IPv6, domains, site ids, systemd service
+ * names like php8.3-fpm) pass unchanged.
+ */
+
+export interface SanitizeResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+}
+
+const DANGEROUS_PATTERNS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
+  { name: "destructive rm", pattern: /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive|--force)\b/i },
+  // Command-context only: "mkfs.example.com" is a domain, "mkfs.ext4 /dev/sda" is not.
+  { name: "filesystem format", pattern: /(^|[\s;|&])(mkfs(\.[a-z0-9]+)?|fdisk|shred)(\s|$)|\bdd\s+if=/i },
+  { name: "pipe to shell", pattern: /\|\s*(sudo\s+)?(bash|sh|zsh|dash|python\d*|perl|ruby|node)\b/i },
+  { name: "download and execute", pattern: /\b(curl|wget)\b[^|]*(\||;|&&)/i },
+  { name: "command substitution", pattern: /\$\(|`|\$\{/ },
+  { name: "shell chaining", pattern: /;|&&|\|\||\n|\r|\0/ },
+  { name: "redirection", pattern: />{1,2}|</ },
+  {
+    // Credential paths/files only, scoped to path or file contexts so
+    // legitimate values pass: credentials.example.com, sudo.example.com,
+    // private-key.example.com, my-credentials-site. Still blocked:
+    // /etc/shadow, ~/.ssh/id_rsa, .env, credentials.json, private_key.pem.
+    name: "credential path",
+    pattern:
+      /(\/etc\/(shadow|passwd|sudoers)|(^|[/\\~])\.ssh([/\\]|$)|(^|[/\\])(id_rsa|id_ed25519)(\.|$|[/\\])|(^|[/\\])\.env(\.|$|[/\\])|(^|[/\\])credentials?([/\\]|$)|credentials?\.(json|ya?ml|txt|ini|env|key|pem)\b|(^|[/\\])private[_-]?key([/\\]|$)|private[_-]?key\.(pem|key|txt)\b)/i,
+  },
+  { name: "path traversal", pattern: /\.\.[/\\]/ },
+  {
+    // sudo in command context only ("sudo rm", leading "sudo"), not as a
+    // domain/site label ("sudo.example.com").
+    name: "privilege escalation",
+    pattern: /(^|[\s;|&])sudo(\s|$)|\b(su\s+-|chmod\s+[0-7]*7[0-7]{2}|chown\s+root)\b/i,
+  },
+  { name: "raw shell invocation", pattern: /\b(bash|sh|zsh)\s+-c\b/i },
+];
+
+/** Strict allowlist shape per known param name. */
+const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonly label: string }>> = {
+  ip: {
+    // IPv4 or IPv6 (hex groups / colons / dots only — no zone ids, no spaces).
+    pattern: /^(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:[0-9a-fA-F:.]*)$/,
+    label: "a valid IPv4 or IPv6 address",
+  },
+  domain: {
+    pattern: /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/,
+    label: "a valid domain name",
+  },
+  site_id: {
+    // No consecutive/trailing dots: "site..", "..", "site." are rejected.
+    pattern: /^(?=.{1,128}$)[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9]))*$/,
+    label: "a site id (letters, digits, dot, dash, underscore)",
+  },
+  service: {
+    // systemd unit names, e.g. nginx, php8.3-fpm, mysql@instance.
+    // At most one "@" with a non-empty instance: "a@b@c" is rejected.
+    pattern: /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?$/,
+    label: "a systemd service name",
+  },
+  operation: {
+    pattern: /^(backup|update)$/,
+    label: "one of: backup, update",
+  },
+};
+
+function isValidIpv4(value: string): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith("0")) return false; // no octal ambiguity
+    return Number(part) <= 255;
+  });
+}
+
+function isHexGroup(group: string): boolean {
+  return /^[0-9a-fA-F]{1,4}$/.test(group);
+}
+
+function isValidIpv6(value: string): boolean {
+  if (value.length === 0 || value.includes("%") || value.includes(":::")) return false;
+  let rest = value;
+  // Embedded IPv4 tail counts as two groups; validate and substitute.
+  if (rest.includes(".")) {
+    const lastColon = rest.lastIndexOf(":");
+    if (lastColon < 0 || !isValidIpv4(rest.slice(lastColon + 1))) return false;
+    rest = `${rest.slice(0, lastColon + 1)}0:0`;
+  }
+  const halves = rest.split("::");
+  if (halves.length > 2) return false; // at most one "::" compression
+  if (halves.length === 2) {
+    const [left, right] = halves as [string, string];
+    const groups = [
+      ...(left === "" ? [] : left.split(":")),
+      ...(right === "" ? [] : right.split(":")),
+    ];
+    // "::" stands for at least one all-zero group: explicit groups <= 7.
+    return groups.length <= 7 && groups.every(isHexGroup);
+  }
+  const groups = rest.split(":");
+  return groups.length === 8 && groups.every(isHexGroup);
+}
+
+function isValidIp(value: string): boolean {
+  return value.includes(":") ? isValidIpv6(value) : isValidIpv4(value);
+}
+
+/**
+ * Sanitize validated action params (string values, exact requiredParams —
+ * shape already guaranteed by @guardko/contracts validators).
+ */
+export function sanitizeParams(
+  params: Readonly<Record<string, unknown>>,
+): SanitizeResult {
+  const errors: string[] = [];
+  for (const [key, rawValue] of Object.entries(params)) {
+    if (typeof rawValue !== "string") {
+      errors.push(`params.${key} must be a string`);
+      continue;
+    }
+    const value = rawValue;
+    for (const { name, pattern } of DANGEROUS_PATTERNS) {
+      if (pattern.test(value)) {
+        errors.push(`params.${key} blocked: dangerous pattern (${name})`);
+        break;
+      }
+    }
+    const format = PARAM_FORMATS[key];
+    if (!format) {
+      errors.push(`params.${key} blocked: no allowlist format for this param`);
+    } else if (key === "ip" ? !isValidIp(value) : !format.pattern.test(value)) {
+      errors.push(`params.${key} must be ${format.label}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
