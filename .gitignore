@@ -8,3 +8,7 @@ dist/
 build/
 .vs/
 *.user
+coverage/
+*.log
+review_pack.txt
+REVIEW_RESULT.md

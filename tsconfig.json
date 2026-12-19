@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/contracts/src/**/*.ts",
+    "services/brain-gateway/src/**/*.ts"
+  ]
+}

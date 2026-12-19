@@ -1,0 +1,21 @@
+{
+  "description": "Guardko V1 monorepo \u2014 Phase 1.1 skeleton and shared contracts",
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "guardko",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p packages/contracts/tsconfig.json && tsc -p services/brain-gateway/tsconfig.json",
+    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ]
+}
