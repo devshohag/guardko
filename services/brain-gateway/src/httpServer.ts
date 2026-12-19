@@ -353,7 +353,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     const closeConnection = (): void => connection.close();
     streamClosers.add(closeConnection);
     connection.send(
-      JSON.stringify({ type: "character", data: state.characterState(), ts: new Date().toISOString() }),
+      JSON.stringify({ type: "character", data: state.characterState(), ts: new Date(options.now?.() ?? Date.now()).toISOString() }),
     );
   });
 

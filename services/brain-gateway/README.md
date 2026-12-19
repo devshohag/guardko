@@ -3,7 +3,7 @@
 24/7 Cloud Brain & MCP hub (TypeScript / Node.js 20+).
 
 Phase 1.2: **Kella Policy Gate** (`src/kellaGate.ts`). Phase 1.3 adds the
-HTTP/WebSocket API and event bus. No server runs yet.
+HTTP/WebSocket API and event bus (`src/server.ts` entrypoint).
 
 ## Kella Policy Gate
 
@@ -86,3 +86,15 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
   padding); failed auth is rate-limited per IP (default 30 failures
   / 60s → `429` until the window expires, `/health` exempt,
   configurable via `authRateLimit` gateway options).
+
+### Deployment note (reverse proxy)
+
+The failed-auth limiter keys on the socket's remote address, so behind
+a reverse proxy every client appears to come from the proxy's IP and
+shares one failure budget (one attacker could lock out everyone, and
+per-client limiting is lost). When deploying behind a proxy, enforce
+rate limiting at the edge / trusted proxy layer (per real client IP)
+in addition to this in-process limiter, and do not expose the gateway
+port directly. `X-Forwarded-For` is deliberately not trusted here —
+only honor it if the proxy is trusted to overwrite it, which would be
+a deliberate code change, not a config toggle.

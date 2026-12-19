@@ -21,6 +21,9 @@ import type { Duplex } from "node:stream";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_CLIENT_FRAME_BYTES = 64 * 1024;
+/** Largest legal buffered frame: max payload + 2-byte header + 8-byte
+ * extended length + 4-byte mask. Anything beyond that is oversize. */
+const MAX_CLIENT_BUFFER_BYTES = MAX_CLIENT_FRAME_BYTES + 14;
 
 export interface WsConnection {
   send(text: string): void;
@@ -97,6 +100,7 @@ export function acceptWebSocket(
     close(code = WS_CLOSE_NORMAL) {
       if (closed) return;
       closed = true;
+      buffer = Buffer.alloc(0);
       try {
         const payload = Buffer.alloc(2);
         payload.writeUInt16BE(code, 0);
@@ -110,6 +114,13 @@ export function acceptWebSocket(
   };
 
   socket.on("data", (chunk: Buffer) => {
+    if (closed) return;
+    // Cap BEFORE concat so a hostile chunk cannot force a huge alloc;
+    // a legal frame never exceeds MAX_CLIENT_BUFFER_BYTES buffered.
+    if (buffer.length + chunk.length > MAX_CLIENT_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      return connection.close(WS_CLOSE_PROTOCOL_ERROR);
+    }
     buffer = Buffer.concat([buffer, chunk]);
     // Parse complete client frames; only ping/close matter to us.
     for (;;) {

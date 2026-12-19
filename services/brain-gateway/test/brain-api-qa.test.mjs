@@ -159,6 +159,13 @@ describe("malformed approve id + persist failure", () => {
 });
 
 describe("audit tail read", () => {
+  test("readRecent on an empty (size 0) file returns []", () => {
+    const dir = mkdtempSync(join(tmpdir(), "guardko-audit-empty-"));
+    const path = join(dir, "audit.jsonl");
+    writeFileSync(path, "");
+    assert.deepEqual(new FileAuditLog(path).readRecent(), []);
+  });
+
   test("readRecent reads only the tail chunk, newest entries kept", () => {
     const dir = mkdtempSync(join(tmpdir(), "guardko-audit-"));
     const path = join(dir, "audit.jsonl");
@@ -296,6 +303,57 @@ describe("websocket strict framing", () => {
         assert.equal(await closeCode(), 1002, name);
         socket.destroy();
       }
+    } finally { await gateway.close(); }
+  });
+});
+
+describe("concurrent approve + WS upgrade rate limit (Gemini minors)", () => {
+  test("concurrent approve of same pending id -> one 200, one 404", async () => {
+    const { gateway, base } = await startGateway();
+    try {
+      const pending = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.77") });
+      assert.equal(pending.status, 202);
+      const id = pending.json.pending_approval.id;
+      const results = await Promise.all([
+        req(base, `/v1/approve/${id}`, { method: "POST", body: {} }),
+        req(base, `/v1/approve/${id}`, { method: "POST", body: {} }),
+      ]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 404]);
+      assert.equal(results.find((r) => r.status === 200).json.decision, "ALLOW");
+    } finally { await gateway.close(); }
+  });
+
+  test("WS upgrade -> 429 after auth-failure limit, even with correct token", async () => {
+    const { gateway, base, port } = await startGateway({
+      authRateLimit: { maxFailures: 2, windowMs: 60_000 },
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        assert.equal((await req(base, "/v1/tools", { token: "wrong-token-wrong-token" })).status, 401);
+      }
+      const statusLine = await new Promise((resolve, reject) => {
+        const socket = connect(port, "127.0.0.1");
+        let data = "";
+        const timer = setTimeout(() => { socket.destroy(); reject(new Error(`ws upgrade timeout: ${data}`)); }, 5000);
+        socket.on("data", (chunk) => {
+          data += chunk.toString("latin1");
+          if (data.includes("\r\n")) {
+            clearTimeout(timer);
+            socket.destroy();
+            resolve(data.split("\r\n")[0]);
+          }
+        });
+        socket.on("error", (err) => { clearTimeout(timer); reject(err); });
+        socket.once("connect", () => {
+          socket.write(
+            "GET /v1/stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" +
+              "Connection: Upgrade\r\n" +
+              `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n` +
+              `Authorization: Bearer ${API_TOKEN}\r\n\r\n`,
+          );
+        });
+      });
+      assert.match(statusLine, /^HTTP\/1\.1 429 /);
     } finally { await gateway.close(); }
   });
 });

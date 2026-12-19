@@ -72,6 +72,7 @@ export class FileAuditLog implements AuditLog {
     }
     try {
       const size = fstatSync(fd).size;
+      if (size === 0) return [];
       const tailBytes = Math.max(1, Math.min(Math.floor(maxTailBytes) || AUDIT_TAIL_MAX_BYTES, size));
       const start = size - tailBytes;
       const buffer = Buffer.alloc(tailBytes);
