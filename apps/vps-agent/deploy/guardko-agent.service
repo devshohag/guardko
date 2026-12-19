@@ -1,0 +1,69 @@
+[Unit]
+Description=Guardko VPS Agent (allowlisted metrics/logs/restart, outbound alerts)
+Documentation=https://github.com/devshohag/guardko
+After=network-online.target
+Wants=network-online.target
+# Crash-loop guard: at most 5 starts per minute, then give up loudly
+# instead of spinning (Restart=on-failure below).
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Dedicated unprivileged user (create it, see README). Restarting units
+# goes through systemd/polkit (deploy/49-guardko-agent.rules), so the
+# daemon itself never needs root or any capability.
+User=guardko
+Group=guardko
+# Trade-off: systemd-journal grants read access to ALL journals on the
+# host, which journalctl -u <allowlisted unit> requires. The narrower
+# alternative (LogNamespace=) would isolate this unit's own logs and
+# break tailing other units, so the group is kept deliberately; the
+# daemon only ever queries allowlisted units and caps output.
+SupplementaryGroups=systemd-journal
+ExecStart=/usr/local/bin/guardko-vps-agent
+EnvironmentFile=/etc/guardko/vps-agent.env
+# Persistent replay protection is mandatory in production; pin the
+# nonce store inside the StateDirectory regardless of the env file.
+Environment=GUARDKO_NONCE_PATH=/var/lib/guardko/nonces.jsonl
+Restart=on-failure
+RestartSec=5s
+
+# State: consumed approval nonces (replay protection across restarts)
+StateDirectory=guardko
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/guardko
+
+# Hardening
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+# NOTE: do NOT add ProcSubset=pid here — it hides /proc/stat and
+# /proc/meminfo, which the metrics collector must read.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+# Resource limits
+MemoryMax=128M
+CPUQuota=10%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
