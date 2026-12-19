@@ -25,7 +25,7 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 - Ingesting a `critical` event switches character mood to `alert` and queues an offline brief entry.
 - Full integration tests pass.
 
-## [ ] Phase 1.4 — Linux VPS Headless Daemon (Go)
+## [x] Phase 1.4 — Linux VPS Headless Daemon (Go)
 **Goal:** Lightweight Go daemon (`apps/vps-agent`) reading CPU/RAM/Disk metrics, tailing allowlisted `systemd` logs, restarting allowlisted services only with signed approval, and pushing critical alerts to Cloud Brain.
 **Acceptance Criteria:**
 - Hardcoded allowlist of services only (`nginx`, `postfix`, `dovecot`, `docker`, `mysql`, `mariadb`, `php8.3-fpm`).
