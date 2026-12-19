@@ -72,7 +72,7 @@ func (c *BrainClient) SendEvent(ctx context.Context, ev Event) error {
 	for attempt := 0; attempt <= retries; attempt++ {
 		if attempt > 0 {
 			delay := backoff << (attempt - 1)
-			if delay > 5*time.Second {
+			if delay <= 0 || delay > 5*time.Second {
 				delay = 5 * time.Second
 			}
 			if c.Sleep != nil {
