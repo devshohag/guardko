@@ -57,8 +57,8 @@ try {
 
   const tools = await req(base, "/v1/tools");
   const toolList = tools.json?.tools ?? tools.json;
-  check("GET /v1/tools lists 12 locked tools",
-    tools.status === 200 && Array.isArray(toolList) && toolList.length === 12,
+  check("GET /v1/tools lists 23 catalog tools",
+    tools.status === 200 && Array.isArray(toolList) && toolList.length === 23,
     `status ${tools.status}, count ${Array.isArray(toolList) ? toolList.length : "n/a"}`);
 
   const pending = await req(base, "/v1/execute", {

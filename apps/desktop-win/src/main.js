@@ -14,7 +14,7 @@ import { createFoxView } from "./logic/foxSprite.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "bn-BD" },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto" },
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
@@ -302,7 +302,7 @@ function speak(text) {
   if (state.settings.silent || !text || !("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 300));
-  utterance.lang = state.settings.voiceLang === "en-US" ? "en-US" : detectTextLang(text);
+  utterance.lang = detectTextLang(text);
   const voice = pickVoice(speechSynthesis.getVoices?.() ?? [], utterance.lang);
   if (voice) utterance.voice = voice;
   speechSynthesis.speak(utterance);
@@ -319,8 +319,61 @@ function beep(freq) {
     osc.start(); osc.stop(audioCtx.currentTime + 0.15);
   } catch { /* no audio */ }
 }
-function toggleListening() {
+async function blobToBase64(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+/** Primary: record -> Brain cloud transcription (Gemini audio,
+ *  Whisper-style, auto language, zero PC load). Fallback: Web Speech. */
+async function toggleCloudListening() {
+  if (state.recorder) { state.recorder.stop(); return true; }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return false;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return false; }
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg", "audio/mp4"]
+    .find((m) => MediaRecorder.isTypeSupported?.(m));
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    state.recorder = null; state.listening = false;
+    stream.getTracks().forEach((t) => t.stop());
+    $("mic-btn").classList.remove("listening"); render();
+    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+    if (blob.size < 1000) { setStatus("Didn't catch that — try again."); return; }
+    setStatus("Transcribing…");
+    try {
+      const data = await brain.fetchJson("/v1/transcribe", { method: "POST", body: {
+        audio_base64: await blobToBase64(blob),
+        mime_type: blob.type, language: state.settings.voiceLang,
+      } });
+      const text = String(data.text ?? "").trim();
+      if (!text) throw new Error("empty transcript");
+      openDrawer(); sendChat(text);
+    } catch {
+      setStatus("Cloud transcription unavailable — using browser voice.");
+      startWebSpeech();
+    }
+  };
+  state.recorder = rec; state.listening = true;
+  $("mic-btn").classList.add("listening"); render();
+  setStatus("Listening… tap mic again to send.");
+  rec.start();
+  setTimeout(() => { if (state.recorder === rec) rec.stop(); }, 60_000);
+  return true;
+}
+async function toggleListening() {
+  if (state.listening && state.recorder) { state.recorder.stop(); return; }
   if (state.listening) { state.recognition?.stop(); return; }
+  if (await toggleCloudListening()) return;
+  startWebSpeech();
+}
+function startWebSpeech() {
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
   if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
   const rec = new Recognition();
@@ -348,7 +401,7 @@ const openDrawer = () => setMode(true);
 function emergencyStop() {
   state.generation++; state.abort?.abort(); // cancel stream loop
   const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
-  state.recognition?.stop();
+  state.recognition?.stop(); state.recorder?.stop();
   speechSynthesis?.cancel();
   state.listening = false; state.working = false;
   state.character = { ...state.character, mood: "idle", bubble_text: "Stopped." };

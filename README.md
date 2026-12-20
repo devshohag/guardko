@@ -82,6 +82,14 @@ restart does not re-brief unchanged status. Critical findings also
 go through the existing offline escalation. No new tools: the locked
 12-tool catalog is unchanged.
 
+## Personal assistant + voice (Phase 2)
+Mail (`mail.search/read/reply_check` SILENT, `mail.send` CONFIRMED via
+IMAP/SMTP app password), public job search + dated note (LinkedIn
+search URL only — no login/scraping), `assistant.daily_report`.
+Voice: cloud transcription primary (`POST /v1/transcribe`, Gemini
+audio, auto language — English/Bangla/any), Web Speech fallback.
+See `.env.example` Phase 2 section.
+
 ## Run the Brain
 
 ```sh

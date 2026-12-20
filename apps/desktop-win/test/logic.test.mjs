@@ -151,9 +151,11 @@ test("chat store: server copy overwrites local same id", () => {
 
 test("voice: lang resolution, interim keeps typed text, final dedupe", () => {
   assert.equal(resolveVoiceLang("auto", "bn-BD"), "bn-BD");
-  assert.equal(resolveVoiceLang("auto", "en-GB"), "bn-BD"); // auto=Bangla, OS lang ignored
+  assert.equal(resolveVoiceLang("auto", "en-GB"), "en-GB"); // universal: OS lang
+  assert.equal(resolveVoiceLang("auto", ""), "en-US");
   assert.equal(resolveVoiceLang("bn-BD", "en-US"), "bn-BD");
-  assert.equal(normalizeVoiceLang("fr-FR"), "bn-BD");
+  assert.equal(normalizeVoiceLang("fr-FR"), "fr-FR");
+  assert.equal(normalizeVoiceLang("xx-YY"), "auto");
   assert.equal(detectTextLang("কেমন আছো bro"), "bn-BD");
   assert.equal(detectTextLang("kemon acho bro"), "bn-BD");
   assert.equal(detectTextLang("hello there"), "en-US");

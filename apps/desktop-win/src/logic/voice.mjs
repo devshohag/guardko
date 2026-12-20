@@ -1,21 +1,33 @@
 // Voice input helpers: language resolution + final-result dedupe that
 // never overwrites what the user already typed.
-export const VOICE_LANGS = ["auto", "bn-BD", "en-US"];
-export const DEFAULT_VOICE_LANG = "bn-BD";
+export const VOICE_LANGS = ["auto", "en-US", "en-GB", "bn-BD", "hi-IN", "ur-PK",
+  "ar-SA", "es-ES", "fr-FR", "de-DE", "pt-BR", "ja-JP", "ko-KR", "zh-CN"];
+/** Universal shell: auto-detect by default (cloud transcription);
+ *  English is first-class, Bangla/others equally supported. */
+export const DEFAULT_VOICE_LANG = "auto";
 export function normalizeVoiceLang(v) {
   return VOICE_LANGS.includes(v) ? v : DEFAULT_VOICE_LANG;
 }
-/** Guardko's user speaks Bangla/Banglish: auto always means bn-BD,
- *  never the OS language (Windows en-US silently broke Bangla STT/TTS). */
-export function resolveVoiceLang(setting, _navigatorLang = "") {
+/** Web Speech fallback language: explicit setting wins; auto uses the
+ *  OS/browser language (international users), else en-US. Cloud
+ *  transcription auto-detects regardless of this. */
+export function resolveVoiceLang(setting, navigatorLang = "") {
   const s = normalizeVoiceLang(setting);
-  return s === "auto" ? DEFAULT_VOICE_LANG : s;
+  if (s !== "auto") return s;
+  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(navigatorLang ?? "")
+    ? navigatorLang : "en-US";
 }
 const BANGLISH = /\b(bro|bhai|vai|ami|tumi|kemon|acho|ache|koro|korbo|bolo|bolte|shuno|sunno|dekho|ki|keno|kothay|hobe|hoise|lagbe|chai|parbo|parina|thik|bhalo|vhalo|ekhon|ajke|kalke|dhonnobad)\b/i;
 /** Detect reply language for TTS: Bangla script or Banglish -> bn-BD. */
 export function detectTextLang(text) {
   const s = String(text ?? "");
   if (/[\u0980-\u09FF]/.test(s) || BANGLISH.test(s)) return "bn-BD";
+  if (/[\u0900-\u097F]/.test(s)) return "hi-IN";
+  if (/[\u0600-\u06FF]/.test(s)) return "ar-SA";
+  if (/[\u3040-\u30FF]/.test(s)) return "ja-JP";
+  if (/[\uAC00-\uD7AF]/.test(s)) return "ko-KR";
+  if (/[\u4E00-\u9FFF]/.test(s)) return "zh-CN";
+  if (/[\u0400-\u04FF]/.test(s)) return "ru-RU";
   return "en-US";
 }
 /** Pick a matching TTS voice: exact lang, then language prefix, else null. */
