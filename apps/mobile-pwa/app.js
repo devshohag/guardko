@@ -1,8 +1,8 @@
 // Guardko Mobile PWA (Phase 1.7). Polling + Notification API (Web Push
 // VAPID is deferred — see README). All server text via textContent.
 import {
-  MOOD_LABELS, briefCounts, createInFlightGuard, formatCountdown,
-  livePendings, notificationFor, validateSettings,
+  briefCounts, createInFlightGuard, formatCountdown, livePendings,
+  moodLabel, notificationFor, protectionStatus, validateSettings,
 } from "./logic.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +11,7 @@ const store = {
   get token() { return localStorage.getItem("guardko-token") || ""; },
 };
 let character = null;
+let connected = false;
 let notifyState = { fingerprints: [] };
 let busyId = null;
 
@@ -45,12 +46,21 @@ const FOX_SRC = { idle: "/app/assets/fox-idle.png", listening: "/app/assets/fox-
 const MOOD_DOT = { idle: "#22C55E", listening: "#22D3EE", working: "#0284C7", asking: "#F59E0B", alert: "#EF4444" };
 for (const src of Object.values(FOX_SRC)) { const i = new Image(); i.src = src; }
 
+function renderProtection() {
+  // Honest status even with stale character data: a failed poll
+  // flips this to disconnected instead of leaving a protected claim.
+  $("protection").textContent = protectionStatus({
+    connected, connectors: character?.connectors ?? null,
+  }).text;
+}
+
 function render() {
+  renderProtection();
   if (!character) return;
   const pendings0 = livePendings(character.pending_approvals, Date.now());
   const mood = character.mood === "alert" ? "alert" : pendings0.length ? "asking"
-    : (FOX_SRC[character.mood] ? character.mood : "idle");
-  $("mood").textContent = `${MOOD_LABELS[character.mood] ?? character.mood} — ${character.bubble_text ?? ""}`;
+    : (Object.hasOwn(FOX_SRC, character.mood) ? character.mood : "idle");
+  $("mood").textContent = `${moodLabel(character.mood)} — ${character.bubble_text ?? ""}`;
   const fox = $("fox");
   if (fox.dataset.mood !== mood) { fox.dataset.mood = mood; fox.src = FOX_SRC[mood]; }
   $("hero").dataset.mood = mood;
@@ -116,6 +126,7 @@ async function act(id, action) {
 const refresh = createInFlightGuard(async () => {
   try {
     character = await api("/v1/character/state");
+    connected = true;
     const presence = await api("/v1/desktop/presence").catch(() => null);
     if (presence) {
       $("presence").textContent = presence.desktop_online ? "desktop online" : "desktop OFFLINE";
@@ -134,6 +145,8 @@ const refresh = createInFlightGuard(async () => {
     }
     render();
   } catch (err) {
+    connected = false;
+    renderProtection();
     setStatus(err.message);
   }
 });

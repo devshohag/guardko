@@ -8,6 +8,9 @@ Brain URL in Settings.
 - Pending approvals with countdown, 1-tap Approve / Dismiss
   (`POST /v1/approve/:id`, `POST /v1/dismiss/:id`, operator Bearer)
 - Catch-up brief + ack, recent chat (read), desktop presence pill
+- Honest protection status in the header: "All Systems Protected"
+  only when connected AND every Brain connector reports live;
+  otherwise mock-data / setup-needed / disconnected, with modes
 - Polls every 10s; Notification API alerts for new critical brief
   entries / pending approvals (permission button in Settings)
 - Service worker caches only the app shell; `/v1/*` and `/mobile/*`

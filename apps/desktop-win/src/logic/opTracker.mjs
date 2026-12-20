@@ -1,5 +1,5 @@
 // Per-operation AbortController + generation tracking for emergency stop.
-// Every in-flight Brain request (approve/chat/ack) registers here so
+// Every in-flight Brain request (approve/dismiss/chat/ack) registers here so
 // double-Esc can abort it immediately; generation checks stop late
 // completions from mutating UI after a stop.
 export class OperationTracker {

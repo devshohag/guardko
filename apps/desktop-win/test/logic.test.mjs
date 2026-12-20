@@ -283,3 +283,115 @@ test("phase 1.8 task3: idle static, low-power/reduced-motion, Ctrl+Alt+Esc", () 
   assert.equal(existsSync(new URL("../src-tauri/icons/icon.png", import.meta.url)), true);
   assert.equal(existsSync(new URL("../src-tauri/icons/icon.ico", import.meta.url)), true);
 });
+
+import { normalizeConnectors, protectionStatus } from "../src/logic/stateMachine.mjs";
+import { dismissPending } from "../src/logic/dismissPending.mjs";
+
+const LIVE = { kella: "live", wp: "live", mailmon: "live", vps: "polling" };
+
+test("honesty: All Systems Protected only when connected + all connectors live", () => {
+  const live = normalizeConnectors({ ...LIVE, aggregate: "live" });
+  assert.deepEqual(protectionStatus({ connected: true, connectors: live }), {
+    level: "protected", line1: "All Systems Protected", line2: "Online • Ready",
+  });
+  // Disconnected never claims protection, even with last-known live modes.
+  assert.equal(protectionStatus({ connected: false, connectors: live }).line1,
+    "Brain disconnected");
+  // Unknown modes (older Brain) -> setup needed, never protected.
+  const unknown = protectionStatus({ connected: true, connectors: null });
+  assert.equal(unknown.level, "setup");
+  assert.equal(unknown.line1, "Setup needed");
+});
+
+test("honesty: mock and not_configured status text with per-connector detail", () => {
+  const mock = protectionStatus({
+    connected: true,
+    connectors: normalizeConnectors({ kella: "mock", wp: "live", mailmon: "mock", vps: "mock" }),
+  });
+  assert.equal(mock.level, "mock");
+  assert.equal(mock.line1, "Connected (mock data)");
+  assert.match(mock.line2, /kella mock/);
+  assert.match(mock.line2, /wp live/);
+
+  const setup = protectionStatus({
+    connected: true,
+    connectors: normalizeConnectors(
+      { kella: "live", wp: "not_configured", mailmon: "mock", vps: "polling" }),
+  });
+  assert.equal(setup.level, "setup");
+  assert.equal(setup.line1, "Setup needed");
+  assert.match(setup.line2, /wp not configured/);
+});
+
+test("honesty: normalizeConnectors recomputes aggregate, rejects malformed", () => {
+  // Wire aggregate lying "live" beside a mock connector is not trusted.
+  assert.equal(normalizeConnectors({ ...LIVE, wp: "mock", aggregate: "live" }).aggregate, "mock");
+  assert.equal(normalizeConnectors({ ...LIVE, vps: "not_connected" }).aggregate, "not_configured");
+  assert.equal(normalizeConnectors(null), null);
+  assert.equal(normalizeConnectors({ kella: "live" }), null);
+  assert.equal(normalizeConnectors({ ...LIVE, wp: "banana" }), null);
+  const s = normalizeCharacterState({ mood: "idle", connectors: { ...LIVE } });
+  assert.equal(s.connectors.aggregate, "live");
+  assert.equal(normalizeCharacterState({ mood: "idle" }).connectors, null);
+});
+
+test("honesty: Cancel calls Brain dismiss; local hide only on failure", async () => {
+  let calls = 0;
+  const ok = await dismissPending({
+    send: async () => { calls++; },
+    isAbortError,
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(ok, { outcome: "dismissed", localHide: false, message: "Cancelled on Brain." });
+
+  const failed = await dismissPending({
+    send: async () => { throw new Error("Brain HTTP 503"); },
+    isAbortError,
+  });
+  assert.equal(failed.outcome, "local-hide");
+  assert.equal(failed.localHide, true);
+  assert.match(failed.message, /didn't reach Brain \(Brain HTTP 503\)/);
+  assert.match(failed.message, /hidden on this PC only/);
+  assert.match(failed.message, /still holds it until it expires/);
+
+  const abort = new Error("aborted");
+  abort.name = "AbortError";
+  const aborted = await dismissPending({
+    send: async () => { throw abort; },
+    isAbortError,
+  });
+  assert.equal(aborted.outcome, "aborted");
+  assert.equal(aborted.localHide, false);
+  assert.match(aborted.message, /may already have cancelled it/);
+});
+
+test("honesty: main.js Cancel is wired to POST /v1/dismiss, not local-only", () => {
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /brainFetch\(`\/v1\/dismiss\/\$\{encodeURIComponent\(id\)\}`/);
+  // Cancel validates settings upfront, exactly like Confirm, so an
+  // invalid Brain URL/token fails before any dismiss attempt.
+  const cancelBody = main.slice(main.indexOf("async function cancelPending"));
+  const validateAt = cancelBody.indexOf("assertSettingsValid(state.settingsValid)");
+  const dismissAt = cancelBody.indexOf("dismissPending({");
+  assert.ok(validateAt !== -1 && validateAt < dismissAt,
+    "cancelPending must assertSettingsValid before dismissing");
+  assert.doesNotMatch(main, /local dismiss only/);
+  assert.doesNotMatch(main, /Dismissed locally/);
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /All Systems Protected/);
+});
+
+test("confirm buttons: dismiss in flight locks both, labels honestly", () => {
+  const now = Date.parse("2026-12-20T00:00:30Z");
+  const exp = "2026-12-20T00:01:30Z";
+  let s = confirmButtonState(
+    { approvingId: null, dismissingId: "mine", pendingId: "mine", expiresAt: exp, now });
+  assert.equal(s.approveDisabled, true);
+  assert.equal(s.dismissDisabled, true);
+  assert.equal(s.dismissLabel, "Cancelling…");
+  assert.equal(s.approveLabel, "Confirm");
+  s = confirmButtonState(
+    { approvingId: null, dismissingId: "other", pendingId: "mine", expiresAt: exp, now });
+  assert.equal(s.dismissDisabled, true);
+  assert.equal(s.dismissLabel, "Cancel");
+});
