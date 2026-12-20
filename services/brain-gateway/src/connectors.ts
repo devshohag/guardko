@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { getTool, type ActionContract, type ToolSource } from "@guardko/contracts";
 import { ConnectorHttpClient, type FetchImpl } from "./httpClient.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
+import { strictEnvFlag } from "./envFlag.js";
 
 export { validateConnectorBaseUrl } from "./connectorUrl.js";
 import type { ToolExecutor } from "./kellaGate.js";
@@ -311,19 +312,6 @@ function firstEnv(env: NodeJS.ProcessEnv, keys: string[]): string {
     if (value) return value;
   }
   return "";
-}
-
-/**
- * Strict boolean env flag: 1/true -> true, 0/false -> false, unset/empty
- * -> undefined. A typo ("yes", "on", "2") fails fast instead of silently
- * running the opposite mode from what the operator believed.
- */
-function strictEnvFlag(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const value = env[name]?.trim().toLowerCase();
-  if (!value) return undefined;
-  if (value === "1" || value === "true") return true;
-  if (value === "0" || value === "false") return false;
-  throw new Error(`${name} must be 1/true/0/false or unset, got ${JSON.stringify(value)}`);
 }
 
 /**

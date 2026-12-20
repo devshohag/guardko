@@ -7,7 +7,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/kella-gate.test.mjs test/kella-gate-qa.test.mjs test/brain-api.test.mjs test/brain-api-qa.test.mjs test/connectors.test.mjs test/connectors-gemini.test.mjs"
+    "test": "node --test test/kella-gate.test.mjs test/kella-gate-qa.test.mjs test/brain-api.test.mjs test/brain-api-qa.test.mjs test/connectors.test.mjs test/connectors-gemini.test.mjs test/escalation.test.mjs test/escalation-qa.test.mjs"
   },
   "type": "module",
   "types": "./dist/index.d.ts",

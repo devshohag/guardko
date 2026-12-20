@@ -166,3 +166,55 @@ unless a `VpsCommandQueue` is injected, in which case the command is
 queued (`{command_id, tool_id, params, queued_at}` — no approval token)
 for a future daemon-poll transport. Note: a CONFIRMED restart approval is
 consumed by the gate before dispatch, so re-approve once connected.
+
+## Mobile PWA + WhatsApp escalation (Phase 1.7)
+
+Desktop companion posts `POST /v1/desktop/heartbeat` on each state
+refresh; `GET /v1/desktop/presence` reports online/offline
+(`DESKTOP_OFFLINE_AFTER_MS`, default 75s). Escalation triggers —
+critical events only, never info/warn:
+
+- critical event ingested while desktop offline (a suggested
+  CONFIRMED tool first registers a pending approval through the
+  gate; suggestions never auto-execute)
+- CONFIRMED pending approval created while desktop offline
+- pending approval unacknowledged for `ESCALATION_ACK_TIMEOUT_MS`
+  (default 20s, must be >=1s and <60s — the initial pending window —
+  invalid values fail startup), via a 5s sweep
+
+Dispatch goes to WhatsApp (Cloud API template message, see
+`src/whatsapp.ts`) through a background queue: HTTP handlers return
+`escalation: {reason: "queued"}` without waiting for WhatsApp.
+Dedupe is marked only after a successful send; failures retry from
+the sweep with exponential backoff (5s doubling, 60s cap, 8 attempts)
+and exactly one success per pending/event. A global budget caps
+dispatch attempts (20/10min; distinct critical-event alerts 5/10min,
+excess coalesced into one summary dispatch) and pending approvals
+always dispatch before event/coalesced alerts. Successful/finally
+failed dispatches are recorded in the catch-up brief.
+`GUARDKO_REQUIRE_LIVE_WHATSAPP=1` is checked first at startup and
+fails on mock/missing/partial WhatsApp config. Live mode
+needs `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` +
+`WHATSAPP_RECIPIENT` + `GUARDKO_PUBLIC_BASE_URL`; no config (or
+`GUARDKO_MOCK_WHATSAPP=1`) is a labelled mock that records sends in
+memory, partial config fails fast. The Meta template
+(`WHATSAPP_TEMPLATE_NAME`, default `guardko_critical_alert`) must be
+created/approved by the operator with three body parameters:
+`{{1}}` summary, `{{2}}` approve URL, `{{3}}` dismiss URL.
+
+Mobile links are HMAC-signed, expiring, single-use, bound to pending
+id + action. `GET /mobile/approve|dismiss?token=…` only renders a
+landing page (preview bots cannot execute); the form `POST
+/mobile/confirm` consumes the nonce and approves/dismisses exactly
+once. Escalation extends the pending confirm window to 10 minutes
+(the human is away from the desktop); the KellaGate token minted at
+tap time stays 60s single-use. `POST /v1/dismiss/:id` (Bearer) is
+the PWA/desktop dismiss path. Mobile approve/dismiss and escalation
+all append catch-up brief entries.
+
+The installable PWA (`apps/mobile-pwa`) is served at `GET /app/*`
+from a file whitelist with strict CSP. It polls character state,
+shows pending approvals with countdown, brief and chat, and uses
+the Notification API for new critical/pending items. Web Push
+(VAPID) is deferred: it needs a push subscription store + VAPID key
+management; polling + notifications + WhatsApp cover V1.

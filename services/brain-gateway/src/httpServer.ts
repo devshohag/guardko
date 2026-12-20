@@ -1,5 +1,5 @@
 /**
- * Brain Gateway HTTP/WebSocket API (ROADMAP Phase 1.3).
+ * Brain Gateway HTTP/WebSocket API (Phases 1.3-1.7).
  *
  * Routes:
  *   GET  /health              unauthenticated liveness only, no data
@@ -13,6 +13,12 @@
  *   POST /v1/chat             append message, stub assistant reply
  *   GET  /v1/audit            recent audit entries
  *   GET  /v1/stream           WebSocket upgrade or SSE (bus stream)
+ *   POST /v1/desktop/heartbeat  desktop presence (Phase 1.7)
+ *   GET  /v1/desktop/presence   online/offline + escalation status
+ *   POST /v1/dismiss/:id      dismiss pending without executing
+ *   GET  /mobile/approve|dismiss?token=  signed-link landing (never executes)
+ *   POST /mobile/confirm      signed-link POST confirm (single-use)
+ *   GET  /app/*               installable mobile PWA (static whitelist)
  *
  * Auth: every /v1/* route (reads included) requires exactly
  * `Authorization: Bearer <BRAIN_API_TOKEN>` (single space, no padded
@@ -39,7 +45,11 @@ import { EventBus } from "./eventBus.js";
 import { mockExecutor } from "./executors.js";
 import { KellaGate, type GateResult, type ToolExecutor } from "./kellaGate.js";
 import { BrainState } from "./state.js";
+import { EscalationService } from "./escalation.js";
+import { handleMobileHttp } from "./mobileHttp.js";
+import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
+import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
 
 export interface BrainGatewayOptions {
   /** Bearer token for all /v1/* routes. Injected, never hardcoded. */
@@ -59,12 +69,21 @@ export interface BrainGatewayOptions {
    * in production wiring). Defaults to the labelled mock executor.
    */
   readonly executor?: ToolExecutor<unknown>;
+  /** Phase 1.7 escalation; default built from options below. */
+  readonly escalation?: EscalationService;
+  readonly whatsapp?: WhatsAppDispatcher;
+  readonly mobileLinkSecret?: string;
+  readonly publicBaseUrl?: string;
+  readonly pwaDir?: string;
+  readonly desktopOfflineAfterMs?: number;
+  readonly ackTimeoutMs?: number;
 }
 
 export interface BrainGateway {
   readonly server: Server;
   readonly state: BrainState;
   readonly bus: EventBus;
+  readonly escalation: EscalationService;
   listen(port: number, host?: string): Promise<number>;
   close(): Promise<void>;
 }
@@ -75,27 +94,6 @@ function sha256(text: string): Buffer {
   return createHash("sha256").update(text, "utf8").digest();
 }
 
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  body: unknown,
-  extraHeaders: Record<string, string> = {},
-): void {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(payload),
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-    "cache-control": "no-store",
-    ...extraHeaders,
-  });
-  res.end(payload);
-}
-
-function sendError(res: ServerResponse, status: number, error: string): void {
-  sendJson(res, status, { error });
-}
 
 export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
   if (!options.apiToken || options.apiToken.length < 16) {
@@ -112,6 +110,19 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       ? { now: options.authRateLimit?.now ?? options.now }
       : {}),
   });
+
+  const escalation = options.escalation ?? new EscalationService({
+    state, gate: options.gate, executor: options.executor ?? mockExecutor, bus,
+    linkSecret: options.mobileLinkSecret ?? options.apiToken,
+    ...(options.whatsapp ? { whatsapp: options.whatsapp } : {}),
+    ...(options.publicBaseUrl ? { publicBaseUrl: options.publicBaseUrl } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.desktopOfflineAfterMs !== undefined
+      ? { desktopOfflineAfterMs: options.desktopOfflineAfterMs } : {}),
+    ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {}),
+  });
+  const sweepTimer = setInterval(() => { void escalation.sweep(); }, 5_000);
+  sweepTimer.unref();
 
   function authorized(req: IncomingMessage): boolean {
     const header = req.headers.authorization;
@@ -148,27 +159,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     bus.publish("character", state.characterState());
   }
 
-  async function readJsonBody(
-    req: IncomingMessage,
-  ): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of req) {
-      const buf = chunk as Buffer;
-      total += buf.length;
-      if (total > maxBody) return { ok: false, status: 413, error: "request body too large" };
-      chunks.push(buf);
-    }
-    const raw = Buffer.concat(chunks).toString("utf8");
-    if (raw.trim().length === 0) return { ok: true, value: {} };
-    try {
-      return { ok: true, value: JSON.parse(raw) as unknown };
-    } catch {
-      return { ok: false, status: 400, error: "invalid JSON body" };
-    }
-  }
-
-  function gateResponse(res: ServerResponse, result: GateResult<unknown>, action: unknown): void {
+  async function gateResponse(res: ServerResponse, result: GateResult<unknown>, action: unknown): Promise<void> {
     bus.publish("decision", { tool_id: result.tool_id, decision: result.decision });
     if (result.decision === "NEEDS_APPROVAL") {
       const pending = state.addPendingApproval(action as ActionContract);
@@ -182,10 +173,15 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
         );
         return;
       }
+      const escalationResult = pending.deduplicated
+        ? { dispatched: false, reason: "deduplicated" }
+        : await escalation.onPendingCreated(pending.approval);
       sendJson(res, 202, {
         ...result,
         pending_approval: pending.approval,
         pending_deduplicated: pending.deduplicated,
+        escalation: escalationResult,
+        desktop_online: escalation.desktopOnline(),
       });
       return;
     }
@@ -200,7 +196,14 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
     if (path === "/health") {
       if (method !== "GET") return sendError(res, 405, "method not allowed");
-      return sendJson(res, 200, { status: "ok", phase: "1.3", tool_count: V1_TOOLS.length });
+      return sendJson(res, 200, { status: "ok", phase: "1.7", tool_count: V1_TOOLS.length });
+    }
+    if (path.startsWith("/mobile/") || path === "/app" || path.startsWith("/app/")) {
+      const handled = await handleMobileHttp(
+        { escalation, state, readBody: (r) => readRawBody(r, maxBody),
+          ...(options.pwaDir ? { pwaDir: options.pwaDir } : {}) },
+        req, res, path, method, url);
+      if (handled) return;
     }
     if (!path.startsWith("/v1/")) return sendError(res, 404, "not found");
     const auth = authCheck(req);
@@ -211,6 +214,12 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
     if (path === "/v1/tools" && method === "GET") {
       return sendJson(res, 200, { tools: V1_TOOLS });
+    }
+    if (path === "/v1/desktop/heartbeat" && method === "POST") {
+      return sendJson(res, 200, escalation.heartbeat());
+    }
+    if (path === "/v1/desktop/presence" && method === "GET") {
+      return sendJson(res, 200, escalation.presence());
     }
     if (path === "/v1/character/state" && method === "GET") {
       return sendJson(res, 200, state.characterState());
@@ -234,57 +243,71 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 100;
       return sendJson(res, 200, { messages: state.chatHistory(safeLimit) });
     }
-    if (path === "/v1/stream" && method === "GET") return handleSse(req, res);
+    if (path === "/v1/stream" && method === "GET") return handleSse(req, res, state, bus, streamClosers);
 
     const approveMatch = /^\/v1\/approve\/([^/]+)$/.exec(path);
+    const dismissMatch = /^\/v1\/dismiss\/([^/]+)$/.exec(path);
     const isPostRoute =
-      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || approveMatch;
+      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || approveMatch || dismissMatch;
     if (!isPostRoute) {
-      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest"];
+      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest", "/v1/desktop/heartbeat", "/v1/desktop/presence"];
       return sendError(res, known.includes(path) ? 405 : 404, known.includes(path) ? "method not allowed" : "not found");
     }
     if (method !== "POST") return sendError(res, 405, "method not allowed");
 
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, maxBody);
     if (!body.ok) return sendError(res, body.status, body.error);
 
     if (path === "/v1/execute") {
       const result = await options.gate.execute(body.value, options.executor ?? mockExecutor);
       return gateResponse(res, result, body.value);
     }
-    if (approveMatch) {
+    if (approveMatch || dismissMatch) {
       let id: string;
       try {
-        id = decodeURIComponent(approveMatch[1] as string);
+        id = decodeURIComponent(((approveMatch ?? dismissMatch) as RegExpExecArray)[1] as string);
       } catch {
         return sendError(res, 400, "malformed approval id");
       }
-      const taken = state.takePendingApproval(id);
-      if (!taken.ok) {
-        publishCharacter();
-        return sendError(res, taken.reason === "expired" ? 410 : 404, `pending approval ${taken.reason}`);
-      }
-      const issued = options.gate.requestApproval(taken.record.action);
-      if (!issued.ok || !issued.approval_token) {
-        publishCharacter();
-        return sendError(res, 409, "approval could not be issued");
-      }
-      const result = await options.gate.execute(
-        { ...taken.record.action, approval_token: issued.approval_token },
-        options.executor ?? mockExecutor,
-      );
-      return gateResponse(res, result, taken.record.action);
+      const outcome = approveMatch
+        ? await escalation.approveById(id, "api")
+        : escalation.dismissById(id, "api");
+      publishCharacter();
+      return sendJson(res, outcome.status, outcome.body);
     }
     if (path === "/v1/events/ingest") {
       const validated = validateEventContract(body.value);
       if (!validated.ok) return sendJson(res, 400, { error: "invalid event", details: validated.errors });
       const brief = state.ingestEvent(validated.value);
       bus.publish("event", validated.value);
+      // Critical + suggested CONFIRMED tool: register pending via the
+      // gate (NEEDS_APPROVAL, never executes), then escalate if offline.
+      let pendingApproval = null;
+      let escalationResult: { dispatched: boolean; reason: string } | null = null;
+      const event = validated.value;
+      if (event.severity === "critical" && event.suggested_tool_id) {
+        const tool = V1_TOOLS.find((t) => t.id === event.suggested_tool_id);
+        if (tool?.risk === "CONFIRMED") {
+          const action = { tool_id: tool.id, risk_tier: tool.risk,
+            params: event.suggested_params ?? {} };
+          const gateResult = await options.gate.execute(action, options.executor ?? mockExecutor);
+          if (gateResult.decision === "NEEDS_APPROVAL") {
+            const added = state.addPendingApproval(action as ActionContract);
+            if (added.ok) pendingApproval = added.approval;
+          }
+        }
+      }
+      if (event.severity === "critical") {
+        escalationResult = await escalation.onCriticalEvent(event, pendingApproval);
+      }
       publishCharacter();
       return sendJson(res, 201, {
         ingested: true,
-        severity: validated.value.severity,
+        severity: event.severity,
         brief_queued: brief !== null,
+        pending_approval: pendingApproval,
+        escalation: escalationResult,
+        desktop_online: escalation.desktopOnline(),
         character: state.characterState(),
         ...persistErrorField(),
       });
@@ -302,29 +325,6 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     );
     bus.publish("chat", { user: userMessage, reply });
     return sendJson(res, 201, { message: userMessage, reply, ...persistErrorField() });
-  }
-
-  function handleSse(req: IncomingMessage, res: ServerResponse): void {
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-store",
-      connection: "keep-alive",
-      "x-content-type-options": "nosniff",
-    });
-    const send = (type: string, data: unknown): void => {
-      res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-    send("character", state.characterState());
-    const unsubscribe = bus.subscribe((msg) => send(msg.type, msg.data));
-    const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 25_000);
-    heartbeat.unref();
-    const cleanup = (): void => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      streamClosers.delete(cleanup);
-    };
-    streamClosers.add(cleanup);
-    req.on("close", cleanup);
   }
 
   const server = createServer((req, res) => {
@@ -367,6 +367,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     server,
     state,
     bus,
+    escalation,
     listen(port: number, host = "127.0.0.1"): Promise<number> {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
@@ -377,6 +378,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       });
     },
     close(): Promise<void> {
+      clearInterval(sweepTimer);
       for (const closeStream of [...streamClosers]) closeStream();
       return new Promise((resolve) => {
         server.close(() => resolve());
