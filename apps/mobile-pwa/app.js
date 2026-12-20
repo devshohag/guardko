@@ -111,8 +111,12 @@ async function act(id, action) {
   busyId = id;
   render();
   try {
-    await api(`/v1/${action}/${encodeURIComponent(id)}`, { method: "POST", body: {} });
-    setStatus(action === "approve" ? "Approved and executed." : "Dismissed.");
+    const res = await api(`/v1/${action}/${encodeURIComponent(id)}`, { method: "POST", body: {} });
+    setStatus(action === "approve"
+      ? (res?.success === false
+        ? "Approved, but it did NOT execute — connector not configured / failed."
+        : "Approved and executed.")
+      : "Dismissed.");
   } catch (err) {
     setStatus(err.message);
   } finally {
