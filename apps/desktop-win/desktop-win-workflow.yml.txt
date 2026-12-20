@@ -1,0 +1,51 @@
+name: desktop-win (Tauri Windows build)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/desktop-win/**"
+      - ".github/workflows/desktop-win.yml"
+  pull_request:
+    paths:
+      - "apps/desktop-win/**"
+      - ".github/workflows/desktop-win.yml"
+permissions:
+  contents: read
+concurrency:
+  group: desktop-win-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Decode placeholder icons (stored base64 for text-only push)
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("apps/desktop-win/src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content -Raw "apps/desktop-win/src-tauri/icons/icon.png.b64")))
+          [IO.File]::WriteAllBytes("apps/desktop-win/src-tauri/icons/icon.ico", [Convert]::FromBase64String((Get-Content -Raw "apps/desktop-win/src-tauri/icons/icon.ico.b64")))
+      - name: Frontend logic tests
+        run: node --test apps/desktop-win/test/logic.test.mjs
+      - name: Rust format check
+        working-directory: apps/desktop-win/src-tauri
+        run: cargo fmt --check
+      - name: Rust unit tests
+        working-directory: apps/desktop-win/src-tauri
+        run: cargo test
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build Tauri app (unsigned NSIS installer)
+        working-directory: apps/desktop-win
+        run: tauri build
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: guardko-desktop-nsis
+          path: apps/desktop-win/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
