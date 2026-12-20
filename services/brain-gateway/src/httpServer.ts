@@ -4,7 +4,7 @@
  * Routes:
  *   GET  /health              unauthenticated liveness only, no data
  *   GET  /v1/tools            12 locked V1 tools
- *   POST /v1/execute          action through KellaGate (mock executor)
+ *   POST /v1/execute          action through KellaGate (connector executor)
  *   POST /v1/approve/:id      human confirm: issue token + execute once
  *   POST /v1/events/ingest    validate + ingest an Event contract
  *   GET  /v1/character/state  CharacterSync contract
@@ -21,8 +21,9 @@
  * is exempt. Pending CONFIRMED approvals are capped + deduplicated
  * in BrainState (new distinct approval beyond cap -> 429).
  * No query-string tokens (they leak into logs). Errors are JSON,
- * never stack traces, never echo tokens/secrets. Real tool connectors
- * are Phase 1.5; execution here uses the labelled mock executor.
+ * never stack traces, never echo tokens/secrets. Execution uses the
+ * injected Phase 1.5 connector registry executor (labelled mock executor
+ * only when none is injected).
  * The LLM router is out of scope: chat replies are an explicit stub.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -35,8 +36,8 @@ import {
 import type { AuditEntry, AuditLog } from "./auditLog.js";
 import { AuthFailureRateLimiter, type AuthRateLimitOptions } from "./authRateLimit.js";
 import { EventBus } from "./eventBus.js";
-import { mockExecutor, type MockToolResult } from "./executors.js";
-import { KellaGate, type GateResult } from "./kellaGate.js";
+import { mockExecutor } from "./executors.js";
+import { KellaGate, type GateResult, type ToolExecutor } from "./kellaGate.js";
 import { BrainState } from "./state.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
 
@@ -53,6 +54,11 @@ export interface BrainGatewayOptions {
   readonly authRateLimit?: AuthRateLimitOptions;
   /** Injectable clock (auth rate limiter; tests). */
   readonly now?: () => number;
+  /**
+   * Tool executor invoked only on gate ALLOW (Phase 1.5 connector registry
+   * in production wiring). Defaults to the labelled mock executor.
+   */
+  readonly executor?: ToolExecutor<unknown>;
 }
 
 export interface BrainGateway {
@@ -162,7 +168,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     }
   }
 
-  function gateResponse(res: ServerResponse, result: GateResult<MockToolResult>, action: unknown): void {
+  function gateResponse(res: ServerResponse, result: GateResult<unknown>, action: unknown): void {
     bus.publish("decision", { tool_id: result.tool_id, decision: result.decision });
     if (result.decision === "NEEDS_APPROVAL") {
       const pending = state.addPendingApproval(action as ActionContract);
@@ -243,7 +249,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     if (!body.ok) return sendError(res, body.status, body.error);
 
     if (path === "/v1/execute") {
-      const result = await options.gate.execute(body.value, mockExecutor);
+      const result = await options.gate.execute(body.value, options.executor ?? mockExecutor);
       return gateResponse(res, result, body.value);
     }
     if (approveMatch) {
@@ -265,7 +271,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       }
       const result = await options.gate.execute(
         { ...taken.record.action, approval_token: issued.approval_token },
-        mockExecutor,
+        options.executor ?? mockExecutor,
       );
       return gateResponse(res, result, taken.record.action);
     }
