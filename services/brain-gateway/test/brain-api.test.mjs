@@ -62,7 +62,7 @@ describe("auth + health", () => {
     assert.equal(r.status, 200);
     assert.equal(r.json.status, "ok");
     assert.equal(r.json.phase, "1.8");
-    assert.equal(r.json.tool_count, 12);
+    assert.equal(r.json.tool_count, 23);
   });
 
   test("every /v1 route rejects missing and wrong tokens", async () => {
@@ -86,7 +86,7 @@ describe("auth + health", () => {
     assert.equal((await req("/v1/tools", { method: "DELETE" })).status, 405);
     const r = await req("/v1/tools");
     assert.equal(r.headers.get("x-content-type-options"), "nosniff");
-    assert.equal(r.json.tools.length, 12);
+    assert.equal(r.json.tools.length, 23);
   });
 });
 

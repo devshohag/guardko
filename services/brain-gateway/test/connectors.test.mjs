@@ -65,7 +65,7 @@ describe("mock mode (offline)", () => {
     }
     assert.equal(fetches, 0);
     assert.deepEqual(registry.describe(),
-      { kella: "mock", wp: "mock", mailmon: "mock", vps: "mock" });
+      { kella: "mock", wp: "mock", mailmon: "mock", vps: "mock", mail: "mock", jobs: "mock" });
   });
 
   test("unconfigured connector falls back to labelled mock per source", async () => {

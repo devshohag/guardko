@@ -73,6 +73,18 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
     pattern: /^(backup|update)$/,
     label: "one of: backup, update",
   },
+  to: {
+    pattern: /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/,
+    label: "a valid email address",
+  },
+  message_id: { pattern: /^(uid:)?\d{1,12}$/, label: "a message id from mail.search" },
+  limit: { pattern: /^\d{1,2}$/, label: "a number 1-99" },
+  since_days: { pattern: /^\d{1,2}$/, label: "a number of days" },
+};
+/** Free-text params (Phase 2): never reach a shell; IMAP-quoted /
+ *  SMTP header-validated downstream. Cap + control-char ban only. */
+const FREE_TEXT: Readonly<Record<string, number>> = {
+  query: 200, location: 80, subject: 300, body: 20000, job_title: 160, company: 160, job_url: 500, site: 40,
 };
 
 function isValidIpv4(value: string): boolean {
@@ -131,6 +143,15 @@ export function sanitizeParams(
       continue;
     }
     const value = rawValue;
+    const freeCap = FREE_TEXT[key];
+    if (freeCap !== undefined) {
+      if (value.length > freeCap) errors.push(`params.${key} exceeds ${freeCap} chars`);
+      if (/\0/.test(value)) errors.push(`params.${key} blocked: NUL byte`);
+      if (key !== "body" && /[\r\n]/.test(value)) {
+        errors.push(`params.${key} must be a single line`);
+      }
+      continue;
+    }
     for (const { name, pattern } of DANGEROUS_PATTERNS) {
       if (pattern.test(value)) {
         errors.push(`params.${key} blocked: dangerous pattern (${name})`);

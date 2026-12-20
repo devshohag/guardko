@@ -214,8 +214,12 @@ export class BrainState {
     }
     const id = randomUUID();
     const expiresAtMs = this.#now() + PENDING_APPROVAL_TTL_MS;
+    // Body params never enter summary/bubble/brief/WhatsApp (privacy);
+    // owner reviews the full draft in chat before confirming.
     const summary = `${action.tool_id} ${Object.entries(action.params)
-      .map(([k, v]) => `${k}=${String(v).trim()}`)
+      .map(([k, v]) => k === "body"
+        ? `body=<${String(v).length} chars, review draft in chat>`
+        : `${k}=${String(v).trim()}`)
       .join(" ")}`.trim().slice(0, MAX_SUMMARY_CHARS);
     const approval: PendingApproval = {
       id,

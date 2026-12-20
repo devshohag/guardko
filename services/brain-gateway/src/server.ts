@@ -48,6 +48,7 @@ import { loadDotEnv } from "./envFile.js";
 import { assertDistinctSecrets, resolveMobileLinkSecret } from "./secrets.js";
 import { strictEnvFlag } from "./envFlag.js";
 import { ProactivePoller, proactiveConfigFromEnv } from "./proactive.js";
+import { DailyDigest, digestConfigFromEnv } from "./dailyDigest.js";
 
 export type EnvBrainGateway = BrainGateway & {
   /** Present only when Supabase is configured; resolves after hydration. */
@@ -179,6 +180,8 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     gate,
     executor: connectors.executor,
     connectorModes: () => connectors.modeSummary(),
+    cvStore: connectors.assistant.cv,
+    profileStore: connectors.assistant.profile,
     state,
     bus,
     vpsCommands,
@@ -208,16 +211,29 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     bus,
     onCriticalEvent: (event) => gateway.escalation.onCriticalEvent(event, null),
   });
+  const digest = new DailyDigest(digestConfigFromEnv(env), async () => {
+    const result = await gate.execute(
+      { tool_id: "assistant.daily_report", risk_tier: "SILENT",
+        params: env.GUARDKO_JOB_KEYWORDS?.trim()
+          ? { query: env.GUARDKO_JOB_KEYWORDS.trim() } : {} },
+      connectors.executor);
+    const data = (result as { result?: { data?: { report?: string } } })
+      .result?.data;
+    const report = data?.report ?? "Daily report unavailable";
+    state.addBriefEntry("info", report.slice(0, 500), "daily-digest");
+    bus.publish("character", state.characterState());
+    return report;
+  });
   const envGateway: EnvBrainGateway = {
     ...gateway,
     proactive,
     async listen(port: number, host?: string): Promise<number> {
       const bound = await gateway.listen(port, host);
-      proactive.start();
+      proactive.start(); digest.start();
       return bound;
     },
     async close(): Promise<void> {
-      proactive.stop();
+      proactive.stop(); digest.stop();
       try {
         await gateway.close();
       } finally {
