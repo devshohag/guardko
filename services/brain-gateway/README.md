@@ -30,11 +30,22 @@ the executor callback runs only on `ALLOW`.
   chaining, traversal, …) plus a strict allowlist format per param
   (IP / domain / site_id / service / operation).
 - **Audit log** (`src/auditLog.ts`): append-only JSONL via `FileAuditLog`
-  (injected path, env `KELLA_AUDIT_LOG_PATH`), written synchronously before
-  execution. Entries hold a params hash, never tokens or secrets.
+  (injected path, env `KELLA_AUDIT_LOG_PATH`), written synchronously and
+  **fsync'd** before execution, **hash-chained** (`prev_hash`/`hash` per
+  entry; `verifyAuditChain` detects tamper/delete/reorder; chain
+  survives restart + rotation) and **size-rotated** (default 10 MiB ×
+  5 files, `KELLA_AUDIT_MAX_BYTES`/`KELLA_AUDIT_MAX_FILES`). Every
+  `ALLOW` is paired with a `COMPLETED` entry after the executor
+  outcome. Entries hold a params hash, never tokens or secrets.
   Fail-closed: audit write failure blocks `LOGGED`/`CONFIRMED` execution
   (token not consumed); `DENY` stays `DENY`; `SILENT` may run with the
   failure surfaced as `audit_error` in the result.
+- **`kella.block_ip` guardrail** (`src/ipGuard.ts`): non-public IPs —
+  loopback, private (RFC1918/CGNAT/ULA), reserved (incl.
+  documentation/TEST-NET, benchmarking, broadcast), link-local (incl.
+  cloud metadata), multicast, unspecified, and mapped/NAT64/6to4
+  forms of those — are instant audited `DENY`, never
+  `NEEDS_APPROVAL`. Only public unicast addresses can be blocked.
 
 ## Brain Gateway API (Phase 1.3)
 
@@ -48,8 +59,9 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 | `GET /v1/tools` | Bearer | 12 locked V1 tools |
 | `POST /v1/execute` | Bearer | Through KellaGate into the connector registry. CONFIRMED without token → `202` + `pending_approval` |
 | `POST /v1/approve/:id` | Bearer | Human confirm: issues gate token, executes once. Unknown id `404`, expired (60s) `410`, replay denied |
-| `POST /v1/events/ingest` | Bearer | Critical → mood `alert` + offline brief; warn → brief; info → bubble only |
-| `GET /v1/character/state` | Bearer | CharacterSync contract |
+| `POST /v1/dismiss/:id` | Bearer | Human cancel: removes pending approval without executing. Unknown id `404`, expired `410` |
+| `POST /v1/events/ingest` | Bearer | Critical → mood `alert` + offline brief; warn → brief; info → bubble only. `summary` capped at 500 chars (`400` beyond) |
+| `GET /v1/character/state` | Bearer | CharacterSync contract, incl. `connectors` mode summary (`kella`/`wp`/`mailmon`/`vps`: live/mock/not_configured/polling/not_connected + `aggregate`). Clients show "All Systems Protected" only when aggregate is `live` |
 | `POST /v1/character/ack` | Bearer | Drain offline brief |
 | `GET/POST /v1/chat` | Bearer | Synced chat history; Gemini LLM reply with gate-checked tool calls (labelled stub without `GEMINI_API_KEY`) |
 | `GET /v1/audit?limit=` | Bearer | Recent audit entries (hashes only, no secrets) |
@@ -83,7 +95,9 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 - **Optional Supabase persistence** (Phase 1.8 Task 4): set both
   `SUPABASE_URL` (https public host only) and
   `SUPABASE_SERVICE_ROLE_KEY` (server-side only) after applying
-  `supabase/migrations/001_guardko_init.sql`; audit/brief/chat then
+  `supabase/migrations/001_guardko_init.sql` **and**
+  `002_guardko_audit_chain.sql` (COMPLETED decisions + chain columns;
+  without 002 audit inserts fail closed); audit/brief/chat then
   mirror to Postgres and unread brief + recent chat hydrate on
   startup. Local JSONL/JSON stays the default; partial config fails
   startup; audit remains fail-closed — a failed Supabase audit write
@@ -116,17 +130,41 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
   / 60s → `429` until the window expires, `/health` exempt,
   configurable via `authRateLimit` gateway options).
 
+### Batch C security hardening
+
+- **Secret distinctness**: `BRAIN_API_TOKEN`, `KELLA_APPROVAL_SECRET`,
+  `MOBILE_LINK_SECRET`, `VPS_AGENT_TOKEN` must be pairwise distinct
+  when set — startup fails naming the colliding pair (never the
+  value). The Go daemon enforces the same for its three secrets.
+- **No default secret reuse**: unset `MOBILE_LINK_SECRET` generates an
+  ephemeral per-process secret with a loud warning (mobile links die
+  on restart); `GUARDKO_STRICT_PRODUCTION=1` (or
+  `GUARDKO_REQUIRE_MOBILE_LINK_SECRET=1`) fails startup instead.
+  Unset `VPS_AGENT_TOKEN` keeps its documented fallback — daemon
+  poll/result accepts `BRAIN_API_TOKEN` — an explicit operator
+  choice; set a distinct dedicated token in production.
+- **General rate limits** (per-IP + global, per minute): execute
+  (incl. approve/dismiss) 60/300, events ingest 120/600, desktop
+  heartbeat 120/600, stream opens 30/120 plus concurrent stream caps
+  (10/IP, 100 global); chat stays 30/120. `429` + `Retry-After`.
+- **Server limits**: `headersTimeout` 10s, `requestTimeout` 120s
+  (above the 90s chat deadline), `maxConnections` 256.
+- **LLM tool-result redaction**: structured tool output is
+  deep-redacted (Bearer/api-key shapes, `password=`/`token=`-style
+  pairs, sensitive object keys, JWTs, PEM blocks, URL credentials)
+  before it is sent to Gemini as a functionResponse.
+
 ### Deployment note (reverse proxy)
 
-The failed-auth limiter keys on the socket's remote address, so behind
-a reverse proxy every client appears to come from the proxy's IP and
-shares one failure budget (one attacker could lock out everyone, and
-per-client limiting is lost). When deploying behind a proxy, enforce
-rate limiting at the edge / trusted proxy layer (per real client IP)
-in addition to this in-process limiter, and do not expose the gateway
-port directly. `X-Forwarded-For` is deliberately not trusted here —
-only honor it if the proxy is trusted to overwrite it, which would be
-a deliberate code change, not a config toggle.
+By default every limiter keys on the socket's remote address, so
+behind a reverse proxy every client appears to come from the proxy's
+IP and shares one budget. Set `GUARDKO_TRUST_PROXY=1` **only** when
+the proxy sets/overwrites `X-Forwarded-For` itself: the first hop
+then becomes the rate-limit IP for auth, route, chat, and mobile-link
+limiters. Never enable it on a directly exposed gateway — clients
+could spoof the header to dodge per-IP limits (global limits still
+bind). Edge rate limiting at the proxy remains recommended, and the
+gateway port should not be exposed directly.
 
 ## Product connectors (Phase 1.5)
 

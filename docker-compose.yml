@@ -1,0 +1,47 @@
+# Guardko Brain Gateway — single-service compose stack.
+#
+#   cp .env.example .env   # fill in BRAIN_API_TOKEN, KELLA_APPROVAL_SECRET, ...
+#   docker compose up -d --build
+#   curl http://127.0.0.1:8787/health
+#
+# The port binds loopback only: put a TLS reverse proxy (Caddy/nginx)
+# in front for public access, per GUARDKO_SPEC.md. Secrets are read
+# from .env at runtime (env_file) and never baked into the image.
+# Brain state + Kella audit log persist in the guardko-data volume.
+
+services:
+  brain:
+    build: .
+    image: guardko-brain:0.2.0
+    container_name: guardko-brain
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Container-internal wiring wins over .env values (real env is
+      # never overridden by the .env loader either).
+      BRAIN_HOST: "0.0.0.0"
+      BRAIN_GATEWAY_PORT: "8787"
+      BRAIN_STATE_PATH: /app/data/brain-state.json
+      KELLA_AUDIT_LOG_PATH: /app/data/kella-audit.jsonl
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - guardko-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  guardko-data:

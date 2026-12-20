@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  briefCounts, createInFlightGuard, formatCountdown, livePendings,
-  notificationFor, secondsLeft, validateSettings,
+  briefCounts, createInFlightGuard, formatCountdown, livePendings, moodLabel,
+  notificationFor, protectionStatus, secondsLeft, validateSettings,
 } from "../logic.mjs";
 
 const NOW = Date.parse("2026-12-20T00:00:00Z");
@@ -32,6 +32,25 @@ describe("mobile PWA logic", () => {
     assert.deepEqual(
       briefCounts([{ severity: "critical" }, { severity: "warn" }, { severity: "critical" }, {}]),
       { critical: 2, warn: 1, info: 0, total: 4 });
+  });
+
+  test("brief counts: hostile severity cannot reach prototype keys", () => {
+    const counts = briefCounts([
+      { severity: "__proto__" }, { severity: "constructor" },
+      { severity: "toString" }, { severity: "total" },
+      { severity: "critical" },
+    ]);
+    assert.deepEqual(counts, { critical: 1, warn: 0, info: 0, total: 5 });
+    assert.equal({}.polluted, undefined);
+    assert.equal(Object.hasOwn(counts, "__proto__"), false);
+  });
+
+  test("mood label: own-key whitelist only", () => {
+    assert.equal(moodLabel("alert"), "ALERT");
+    assert.equal(moodLabel("idle"), "Idle — watching");
+    assert.equal(moodLabel("constructor"), "Unknown");
+    assert.equal(moodLabel("__proto__"), "Unknown");
+    assert.equal(moodLabel(undefined), "Unknown");
   });
 
   test("notification only for new critical/pending, no repeats", () => {
@@ -90,5 +109,35 @@ describe("mobile PWA logic", () => {
     const failing = createInFlightGuard(async () => { throw new Error("boom"); });
     await assert.rejects(failing(), /boom/);
     await assert.rejects(failing(), /boom/);
+  });
+});
+
+describe("mobile honesty: protection status", () => {
+  const live = { kella: "live", wp: "live", mailmon: "live", vps: "polling", aggregate: "live" };
+
+  test("All Systems Protected only when connected + all live", () => {
+    assert.deepEqual(protectionStatus({ connected: true, connectors: live }),
+      { level: "protected", text: "All Systems Protected" });
+    assert.equal(protectionStatus({ connected: false, connectors: live }).text,
+      "Brain disconnected");
+    assert.equal(protectionStatus({ connected: true, connectors: null }).level, "setup");
+  });
+
+  test("mock / setup-needed text, wire aggregate not trusted", () => {
+    const mock = protectionStatus({
+      connected: true,
+      connectors: { ...live, wp: "mock", aggregate: "live" },
+    });
+    assert.equal(mock.level, "mock");
+    assert.match(mock.text, /^Connected \(mock data\)/);
+    assert.match(mock.text, /wp mock/);
+
+    const setup = protectionStatus({
+      connected: true,
+      connectors: { kella: "live", wp: "not_configured", mailmon: "mock", vps: "polling" },
+    });
+    assert.equal(setup.level, "setup");
+    assert.match(setup.text, /^Setup needed/);
+    assert.match(setup.text, /wp not configured/);
   });
 });

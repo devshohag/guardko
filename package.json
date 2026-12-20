@@ -7,15 +7,17 @@
   "engines": {
     "node": ">=20"
   },
+  "license": "MIT",
   "name": "guardko",
   "private": true,
   "scripts": {
     "build": "tsc -p packages/contracts/tsconfig.json && tsc -p services/brain-gateway/tsconfig.json",
-    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs services/brain-gateway/test/brain-api.test.mjs services/brain-gateway/test/brain-api-qa.test.mjs services/brain-gateway/test/connectors.test.mjs services/brain-gateway/test/connectors-gemini.test.mjs apps/desktop-win/test/logic.test.mjs services/brain-gateway/test/escalation.test.mjs services/brain-gateway/test/escalation-qa.test.mjs apps/mobile-pwa/test/logic.test.mjs services/brain-gateway/test/llm-gemini.test.mjs services/brain-gateway/test/llm-gemini-minors.test.mjs services/brain-gateway/test/vps-commands.test.mjs services/brain-gateway/test/supabase-store.test.mjs services/brain-gateway/test/connectors-production.test.mjs services/brain-gateway/test/cors.test.mjs services/brain-gateway/test/vps-allowlist.test.mjs",
+    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs services/brain-gateway/test/brain-api.test.mjs services/brain-gateway/test/brain-api-qa.test.mjs services/brain-gateway/test/connectors.test.mjs services/brain-gateway/test/connectors-gemini.test.mjs apps/desktop-win/test/logic.test.mjs services/brain-gateway/test/escalation.test.mjs services/brain-gateway/test/escalation-qa.test.mjs apps/mobile-pwa/test/logic.test.mjs services/brain-gateway/test/llm-gemini.test.mjs services/brain-gateway/test/llm-gemini-minors.test.mjs services/brain-gateway/test/vps-commands.test.mjs services/brain-gateway/test/supabase-store.test.mjs services/brain-gateway/test/connectors-production.test.mjs services/brain-gateway/test/cors.test.mjs services/brain-gateway/test/vps-allowlist.test.mjs services/brain-gateway/test/env-file.test.mjs services/brain-gateway/test/honesty.test.mjs services/brain-gateway/test/security-batch-c.test.mjs services/brain-gateway/test/proactive.test.mjs",
+    "start": "npm run build && node services/brain-gateway/dist/server.js",
     "smoke": "npm run build && node scripts/smoke.mjs"
   },
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "workspaces": [
     "packages/*",
     "services/*"

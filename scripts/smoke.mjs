@@ -14,6 +14,7 @@ import { gatewayFromEnv } from "../services/brain-gateway/dist/server.js";
 
 const apiToken = randomBytes(32).toString("hex");
 const approvalSecret = randomBytes(32).toString("hex");
+const mobileLinkSecret = randomBytes(32).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "guardko-smoke-"));
 let gateway;
 let failures = 0;
@@ -42,6 +43,7 @@ try {
   gateway = gatewayFromEnv({
     BRAIN_API_TOKEN: apiToken,
     KELLA_APPROVAL_SECRET: approvalSecret,
+    MOBILE_LINK_SECRET: mobileLinkSecret,
     KELLA_AUDIT_LOG_PATH: join(dir, "audit.jsonl"),
     BRAIN_STATE_PATH: join(dir, "state.json"),
     GUARDKO_MOCK_CONNECTORS: "1",
@@ -63,7 +65,7 @@ try {
     method: "POST",
     body: {
       tool_id: "kella.block_ip", risk_tier: "CONFIRMED",
-      params: { ip: "203.0.113.7" },
+      params: { ip: "185.199.108.7" },
     },
   });
   check("CONFIRMED execute returns NEEDS_APPROVAL",
@@ -81,6 +83,34 @@ try {
       approved.json?.result?.ok === true && approved.json?.result?.mock === true,
     `status ${approved.status}, decision ${approved.json?.decision ?? "n/a"}`);
 
+  const character = await req(base, "/v1/character/state");
+  check("character state reports connector modes (mock, never live)",
+    character.status === 200 &&
+      character.json?.connectors?.aggregate === "mock" &&
+      character.json?.connectors?.kella === "mock",
+    `aggregate ${character.json?.connectors?.aggregate ?? "n/a"}`);
+
+  const pending2 = await req(base, "/v1/execute", {
+    method: "POST",
+    body: {
+      tool_id: "kella.block_ip", risk_tier: "CONFIRMED",
+      params: { ip: "185.199.108.8" },
+    },
+  });
+  const id2 = pending2.json?.pending_approval?.id;
+  const unauthDismiss = id2
+    ? await req(base, `/v1/dismiss/${encodeURIComponent(id2)}`,
+        { method: "POST", body: {}, auth: false })
+    : { status: 0, json: null, text: "" };
+  const dismissed = id2
+    ? await req(base, `/v1/dismiss/${encodeURIComponent(id2)}`,
+        { method: "POST", body: {} })
+    : { status: 0, json: null, text: "" };
+  check("POST /v1/dismiss/:id requires auth and cancels pending",
+    unauthDismiss.status === 401 && dismissed.status === 200 &&
+      dismissed.json?.dismissed === true,
+    `unauth ${unauthDismiss.status}, dismiss ${dismissed.status}`);
+
   const audit = await req(base, "/v1/audit?limit=50");
   const entries = audit.json?.entries ?? [];
   check("audit log holds ALLOW entry for kella.block_ip",
@@ -88,8 +118,12 @@ try {
       (e) => e.tool_id === "kella.block_ip" && e.decision === "ALLOW"),
     `status ${audit.status}, entries ${entries.length}`);
 
-  const leaked = [health, tools, pending, approved, audit]
-    .some((r) => r.text.includes(apiToken) || r.text.includes(approvalSecret));
+  check("proactive polling default OFF (Kella detects; Guardko briefs only when enabled)",
+    gateway.proactive.enabled === false && gateway.proactive.running === false);
+
+  const leaked = [health, tools, pending, approved, character, pending2, dismissed, audit]
+    .some((r) => r.text.includes(apiToken) || r.text.includes(approvalSecret) ||
+      r.text.includes(mobileLinkSecret));
   check("no secrets in any response", !leaked);
 } catch (error) {
   failures++;

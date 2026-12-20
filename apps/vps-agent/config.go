@@ -77,6 +77,18 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		(len(cfg.VpsAgentToken) < 16 || strings.ContainsAny(cfg.VpsAgentToken, " \t\r\n")) {
 		return cfg, fmt.Errorf("VPS_AGENT_TOKEN must be at least 16 characters without whitespace")
 	}
+	// Pairwise distinct whenever set (Batch C): a leaked daemon token
+	// must not double as the operator token or the approval secret.
+	// VPS_AGENT_TOKEN unset keeps the documented BRAIN_API_TOKEN
+	// fallback for poll/result; that reuse is the operator's explicit
+	// choice, and setting a dedicated token is recommended.
+	if err := distinctSecrets(
+		secretPair{"BRAIN_API_TOKEN", cfg.BrainToken},
+		secretPair{"KELLA_APPROVAL_SECRET", cfg.ApprovalSecret},
+		secretPair{"VPS_AGENT_TOKEN", cfg.VpsAgentToken},
+	); err != nil {
+		return cfg, err
+	}
 	if !validAgentID(cfg.AgentID) {
 		return cfg, fmt.Errorf("GUARDKO_AGENT_ID must be 1-64 chars of [A-Za-z0-9._-] starting alphanumeric")
 	}
@@ -291,4 +303,27 @@ func (c Config) CommandToken() string {
 		return c.VpsAgentToken
 	}
 	return c.BrainToken
+}
+
+type secretPair struct {
+	name  string
+	value string
+}
+
+// distinctSecrets fails when any two set (non-empty after trim)
+// secrets share a value. Error names the pair, never the value.
+func distinctSecrets(secrets ...secretPair) error {
+	seen := map[string]string{}
+	for _, secret := range secrets {
+		value := strings.TrimSpace(secret.value)
+		if value == "" {
+			continue
+		}
+		if other, ok := seen[value]; ok {
+			return fmt.Errorf("%s must be distinct from %s: "+
+				"each Guardko secret must be its own random value", secret.name, other)
+		}
+		seen[value] = secret.name
+	}
+	return nil
 }

@@ -1,0 +1,60 @@
+# Guardko Brain Gateway — systemd unit example.
+#
+# Install (adjust paths/user to your host):
+#   sudo useradd --system --home /opt/guardko --shell /usr/sbin/nologin guardko
+#   sudo git clone <repo> /opt/guardko && cd /opt/guardko
+#   sudo -u guardko npm ci && sudo -u guardko npm run build
+#   sudo install -d -m 750 -o root -g guardko /etc/guardko
+#   sudo install -m 640 -o root -g guardko .env.example /etc/guardko/brain.env
+#   sudoedit /etc/guardko/brain.env        # real secrets, see .env.example
+#   sudo cp deploy/guardko-brain.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now guardko-brain
+#   curl http://127.0.0.1:8787/health
+#
+# Brain binds loopback by default; front it with a TLS reverse proxy
+# (Caddy/nginx) for public access. State + audit live under
+# /var/lib/guardko (StateDirectory) so they survive redeploys.
+# EnvironmentFile values are real env, so they always win over any
+# .env file the loader might find.
+
+[Unit]
+Description=Guardko Brain Gateway
+Documentation=https://github.com/devshohag/guardko
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=guardko
+Group=guardko
+WorkingDirectory=/opt/guardko
+EnvironmentFile=/etc/guardko/brain.env
+Environment=NODE_ENV=production
+Environment=BRAIN_HOST=127.0.0.1
+Environment=BRAIN_GATEWAY_PORT=8787
+Environment=BRAIN_STATE_PATH=/var/lib/guardko/brain-state.json
+Environment=KELLA_AUDIT_LOG_PATH=/var/lib/guardko/kella-audit.jsonl
+ExecStart=/usr/bin/node services/brain-gateway/dist/server.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Persistent state dir, created/owned by systemd for User=guardko.
+StateDirectory=guardko
+StateDirectoryMode=0750
+
+# Hardening: the Brain only needs its state dir + outbound network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/guardko
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
