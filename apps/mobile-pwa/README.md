@@ -28,3 +28,5 @@ Brain URL in Settings.
 Web Push with VAPID (needs subscription storage + key management)
 is deferred; WhatsApp escalation + polling notifications cover V1.
 Native Android/iOS apps are V2 per spec.
+
+Fox avatar assets: `assets/fox-*.png` are stored base64 in git; run `./decode-icons.sh` before serving if the PNGs are missing.

@@ -1,10 +1,13 @@
 // Guardko PWA service worker: offline app shell only.
 // API (/v1/*, /mobile/*) is NEVER cached — approvals must be live.
-const CACHE = "guardko-pwa-v1";
+const CACHE = "guardko-pwa-v2";
 const SHELL = [
   "/app/", "/app/index.html", "/app/styles.css", "/app/app.js",
   "/app/logic.mjs", "/app/manifest.webmanifest",
   "/app/icon.svg", "/app/icon-192.png", "/app/icon-512.png",
+  "/app/assets/fox-idle.png", "/app/assets/fox-listening.png",
+  "/app/assets/fox-working.png", "/app/assets/fox-asking.png",
+  "/app/assets/fox-alert.png",
 ];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

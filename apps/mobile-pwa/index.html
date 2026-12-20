@@ -12,15 +12,24 @@
 </head>
 <body>
 <header>
-  <div class="fox" id="fox" aria-hidden="true">🦊</div>
-  <div>
-    <h1>Guardko</h1>
+  <span class="logo" aria-hidden="true">
+    <svg viewBox="0 0 48 48"><path d="M24 4 L40 10 V24 Q40 38 24 44 Q8 38 8 24 V10 Z" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+    <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
+    <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
+  </span>
+  <div class="head-text">
+    <h1>Guardko Mobile</h1>
     <p id="mood">Connecting…</p>
   </div>
   <span id="presence" class="pill">desktop ?</span>
 </header>
 
 <main>
+  <div id="hero">
+    <img id="fox" src="/app/assets/fox-idle.png" alt="Guardian Fox" draggable="false">
+    <span id="status-dot"></span>
+  </div>
+  <div id="alert-banner" hidden>⚠ CRITICAL ALERT · Offline Escalation</div>
   <section id="alerts" aria-live="polite"></section>
 
   <section>
