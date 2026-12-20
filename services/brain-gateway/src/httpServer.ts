@@ -242,9 +242,18 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
   }
 
   /**
-   * Auth gate with failure rate limiting: "limited" (429) once an IP
-   * exhausts its failed-auth budget, even for the correct token,
-   * until the window expires. Success clears the budget.
+   * Auth gate with failure rate limiting. The limiter is checked
+   * BEFORE the token: once an IP exhausts its failed-auth budget,
+   * every /v1/* request from it gets "limited" (429) until the
+   * window expires — including one with the correct token.
+   * Checking the token first would turn the limiter into a
+   * brute-force oracle (correct guess = 200, wrong = 429) and let
+   * guessing continue past the budget. Shared-NAT/proxy lockout is
+   * mitigated by keying on the real client IP behind a proxy
+   * (GUARDKO_TRUST_PROXY=1, only when the proxy overwrites
+   * X-Forwarded-For) plus edge rate limiting — see README
+   * "Deployment note (reverse proxy)". Success (while not limited)
+   * clears the budget.
    */
   function authCheck(
     req: IncomingMessage, allowVpsToken = false,

@@ -351,10 +351,12 @@ export class EscalationService {
       { ...taken.record.action, approval_token: issued.approval_token }, this.#executor);
     const summary = taken.record.approval.summary;
     this.#state.addBriefEntry(
-      result.decision === "ALLOW" ? "info" : "warn",
-      result.decision === "ALLOW"
+      result.success ? "info" : "warn",
+      result.success
         ? `Approved via ${via} and executed: ${summary}`
-        : `Approved via ${via} but gate returned ${result.decision}: ${summary}`);
+        : result.decision === "ALLOW"
+          ? `Approved via ${via} but NOT executed (connector failed or not configured): ${summary}`
+          : `Approved via ${via} but gate returned ${result.decision}: ${summary}`);
     this.#bus?.publish("decision", { tool_id: result.tool_id, decision: result.decision });
     this.#bus?.publish("character", this.#state.characterState());
     return {

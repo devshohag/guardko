@@ -2,11 +2,17 @@
  * Auth-failure rate limiting for the Brain Gateway API (Phase 1.3).
  *
  * Fixed-window, in-memory, per client IP: after `maxFailures`
- * (default 30) failed Bearer attempts inside `windowMs` (default
+ * (default 30) failed auth attempts inside `windowMs` (default
  * 60s), further /v1/* requests from that IP get HTTP 429 until the
- * window expires — including ones with the correct token, so online
- * guessing is actually stopped. A successful auth clears the IP's
- * failure count. /health is never rate-limited (liveness only).
+ * window expires -- including ones with the correct credential, so
+ * online guessing is actually stopped and the limiter cannot be
+ * used as a brute-force oracle (correct guess distinguishable from
+ * wrong ones past the budget). The shared-NAT/proxy lockout this
+ * can cause is mitigated by keying limiters on the real client IP
+ * behind a proxy (GUARDKO_TRUST_PROXY=1, only when the proxy
+ * overwrites X-Forwarded-For) plus edge rate limiting. A
+ * successful auth (while not limited) clears the IP's failure
+ * count. /health is never rate-limited (liveness only).
  *
  * Tracked IPs are capped (oldest evicted) so spoofed-source floods
  * cannot grow memory unboundedly. This is a single-process guard;

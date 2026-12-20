@@ -201,7 +201,7 @@ function rawAuthStatus(port, authorization) {
 }
 
 describe("auth rate limit + strict Bearer", () => {
-  test("429 after failed-auth threshold; health exempt; window resets", async () => {
+  test("429 after failed-auth threshold incl. correct credential (no oracle); health exempt; window resets", async () => {
     let nowMs = Date.now();
     const { gateway, base } = await startGateway({
       authRateLimit: { maxFailures: 3, windowMs: 60_000 },
@@ -212,6 +212,8 @@ describe("auth rate limit + strict Bearer", () => {
         assert.equal((await req(base, "/v1/tools", { token: "wrong-token-wrong-token" })).status, 401);
       }
       assert.equal((await req(base, "/v1/tools", { token: "wrong-token-wrong-token" })).status, 429);
+      // Correct credential from a limited IP also 429s: checking it
+      // first would be a brute-force oracle past the failure budget.
       assert.equal((await req(base, "/v1/tools")).status, 429);
       assert.equal((await req(base, "/health", { token: null })).status, 200);
       nowMs += 60_001;
@@ -325,7 +327,7 @@ describe("concurrent approve + WS upgrade rate limit (Gemini minors)", () => {
     } finally { await gateway.close(); }
   });
 
-  test("WS upgrade -> 429 after auth-failure limit, even with correct token", async () => {
+  test("WS upgrade -> 429 after auth-failure limit, even with correct credential", async () => {
     const { gateway, base, port } = await startGateway({
       authRateLimit: { maxFailures: 2, windowMs: 60_000 },
     });
