@@ -6,7 +6,7 @@ html, body { background: transparent; overflow: hidden; }
 
 /* --- Fox avatar (collapsed corner) --- */
 #fox-btn { position: relative; width: 96px; height: 96px; border: 0; background: transparent; cursor: pointer; padding: 0; flex: none; }
-#fox { width: 96px; height: 96px; object-fit: contain; pointer-events: none;
+#fox, #fox-fallback { width: 96px; height: 96px; object-fit: contain; pointer-events: none;
   filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 10px rgba(56,189,248,.25)); }
 #status-dot { position: absolute; right: 8px; bottom: 6px; width: 14px; height: 14px; border-radius: 50%;
   background: #22C55E; border: 2.5px solid #0B1120; box-shadow: 0 0 8px rgba(34,197,94,.8); z-index: 2; }
@@ -21,12 +21,13 @@ html, body { background: transparent; overflow: hidden; }
 @keyframes shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-3px) rotate(-1.5deg); } 75% { transform: translateX(3px) rotate(1.5deg); } }
 @keyframes glowPulse { 0%,100% { filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 6px rgba(56,189,248,.35)); }
   50% { filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 20px rgba(56,189,248,.85)); } }
-#app[data-mood="idle"] #fox { animation: bob 3.2s ease-in-out infinite; }
-#app[data-mood="listening"] #fox { animation: bob 1.2s ease-in-out infinite, glowPulse 1.2s ease-in-out infinite; }
-#app[data-mood="working"] #fox { animation: bob .7s ease-in-out infinite; }
-#app[data-mood="asking"] #fox { animation: bob 1.6s ease-in-out infinite;
+/* IDLE is 100% static: no continuous animation, so DWM/GPU can sleep. */
+#app[data-mood="idle"] #fox, #app[data-mood="idle"] #fox-fallback { animation: none; }
+#app[data-mood="listening"] #fox, #app[data-mood="listening"] #fox-fallback { animation: bob 1.2s ease-in-out infinite, glowPulse 1.2s ease-in-out infinite; }
+#app[data-mood="working"] #fox, #app[data-mood="working"] #fox-fallback { animation: bob .7s ease-in-out infinite; }
+#app[data-mood="asking"] #fox, #app[data-mood="asking"] #fox-fallback { animation: bob 1.6s ease-in-out infinite;
   filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 16px rgba(245,158,11,.65)); }
-#app[data-mood="alert"] #fox { animation: shake .45s ease-in-out infinite;
+#app[data-mood="alert"] #fox, #app[data-mood="alert"] #fox-fallback { animation: shake .45s ease-in-out infinite;
   filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 18px rgba(239,68,68,.8)); }
 
 /* --- Drawer: dark navy glass panel --- */
@@ -139,3 +140,12 @@ html, body { background: transparent; overflow: hidden; }
 #send-btn { width: 44px; height: 44px; flex: none; border-radius: 50%; cursor: pointer; font-size: 16px;
   background: rgba(30,41,59,.9); color: #7DD3FC; border: 1px solid rgba(56,189,248,.5); }
 #status-line { padding: 0 14px 9px; font-size: 11px; color: #94A3B8; min-height: 14px; }
+
+#fox[hidden], #fox-fallback[hidden] { display: none; }
+#settings input[type="checkbox"] { width: auto; margin: 0 6px 0 0; }
+/* Low Power (Static) + OS reduced-motion: kill every animation/transition. */
+#app[data-low-power="true"] *, #app[data-low-power="true"] *::before,
+#app[data-low-power="true"] *::after { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  #app *, #app *::before, #app *::after { animation: none !important; transition: none !important; }
+}

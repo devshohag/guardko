@@ -224,3 +224,62 @@ test("confirm refs expiry refresh; all buttons disabled while approving", () => 
   assert.equal(s.approveDisabled, true); // expired
   assert.equal(s.dismissDisabled, false);
 });
+
+import { readFileSync, existsSync } from "node:fs";
+import { foxSpriteCandidates, createFoxSpriteLoader, createFoxView } from "../src/logic/foxSprite.mjs";
+
+test("fox sprites: spec webp, then spec png, then reference png", async () => {
+  assert.deepEqual(foxSpriteCandidates("alert"), [
+    "assets/fox/alert.webp", "assets/fox/alert.png", "assets/fox-alert.png",
+  ]);
+  assert.deepEqual(foxSpriteCandidates("bogus"), foxSpriteCandidates("idle"));
+  const seen = [];
+  const loader = createFoxSpriteLoader({
+    probe: async (src) => { seen.push(src); return src.endsWith("fox-working.png"); },
+  });
+  assert.equal(await loader.resolve("working"), "assets/fox-working.png");
+  assert.equal(seen.length, 3);
+  const none = createFoxSpriteLoader({ probe: async () => { throw new Error("missing"); } });
+  assert.equal(await none.resolve("idle"), null); // caller shows inline SVG
+});
+
+test("fox view: sprite shows img, missing sprite shows SVG fallback", async () => {
+  const mk = () => ({ hidden: false, attrs: {}, getAttribute(k) { return this.attrs[k]; },
+    set src(v) { this.attrs.src = v; }, get src() { return this.attrs.src; } });
+  const img = mk(), fallback = mk();
+  const view = createFoxView({ img, fallback,
+    loader: createFoxSpriteLoader({ probe: async (src) => src.endsWith(".webp") }) });
+  view.set("asking");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(img.hidden, false); assert.equal(fallback.hidden, true);
+  assert.equal(img.src, "assets/fox/asking.webp");
+  const img2 = mk(), fallback2 = mk();
+  const view2 = createFoxView({ img: img2, fallback: fallback2,
+    loader: createFoxSpriteLoader({ probe: async () => false }) });
+  view2.set("idle");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(img2.hidden, true); assert.equal(fallback2.hidden, false);
+});
+
+test("phase 1.8 task3: idle static, low-power/reduced-motion, Ctrl+Alt+Esc", () => {
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-mood="idle"\][^{]*\{ animation: none; \}/);
+  assert.doesNotMatch(css, /\[data-mood="idle"\][^{]*infinite/);
+  assert.match(css, /data-low-power="true"/);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /Low Power \(Static\)/);
+  assert.match(html, /Ctrl\+Alt\+Esc/);
+  assert.match(html, /id="fox-fallback"/);
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /Modifiers::CONTROL \| Modifiers::ALT\), Code::Escape/);
+  assert.doesNotMatch(rust, /Shortcut::new\(None, Code::Escape\)/);
+  for (const mood of ["idle", "listening", "working", "asking", "alert"]) {
+    for (const ext of ["webp", "png"]) {
+      assert.equal(existsSync(new URL(`../src/assets/fox/${mood}.${ext}`, import.meta.url)), true, `${mood}.${ext}`);
+      assert.equal(existsSync(new URL(`../src/assets/fox/${mood}.${ext}.b64`, import.meta.url)), true, `${mood}.${ext}.b64`);
+    }
+  }
+  assert.equal(existsSync(new URL("../src-tauri/icons/icon.png", import.meta.url)), true);
+  assert.equal(existsSync(new URL("../src-tauri/icons/icon.ico", import.meta.url)), true);
+});

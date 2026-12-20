@@ -267,7 +267,7 @@ describe("gate before external API", () => {
   });
 });
 
-describe("vps dispatch stub", () => {
+describe("vps dispatch (legacy queue + not connected)", () => {
   const metrics = { tool_id: "vps.metrics", risk_tier: "SILENT", params: {} };
   test("not connected -> structured error, never fake success", async () => {
     const result = await new ConnectorRegistry({}).execute(metrics);
@@ -288,7 +288,7 @@ describe("vps dispatch stub", () => {
     assert.equal(queued.length, 1);
     assert.equal(queued[0].tool_id, "vps.restart_allowlisted_service");
     assert.ok(!JSON.stringify(queued[0]).includes("approval_token"));
-    assert.equal(registry.describe().vps, "queued");
+    assert.equal(registry.describe().vps, "polling");
   });
 });
 

@@ -15,6 +15,7 @@ export const BRAIN_GATEWAY = Object.freeze({
 export { KellaGate, type ApprovalRequestResult, type GateResult, type ToolExecutor } from "./kellaGate.js";
 export {
   AUDIT_TAIL_MAX_BYTES,
+  CompositeAuditLog,
   FileAuditLog,
   InMemoryAuditLog,
   type AuditEntry,
@@ -28,7 +29,7 @@ export {
   type BrainGateway,
   type BrainGatewayOptions,
 } from "./httpServer.js";
-export { gatewayFromEnv } from "./server.js";
+export { gatewayFromEnv, type EnvBrainGateway } from "./server.js";
 export { EventBus, type BusMessage } from "./eventBus.js";
 export {
   BrainState,
@@ -38,6 +39,7 @@ export {
   PENDING_APPROVAL_TTL_MS,
   type AddPendingApprovalResult,
   type ChatMessage,
+  type StateRemoteSink,
   type PendingApprovalRecord,
 } from "./state.js";
 export {
@@ -117,3 +119,18 @@ export {
   type LlmToolCallRecord,
   type LlmToolExecutor,
 } from "./llmGemini.js";
+export {
+  RESTART_TOOL_ID, VPS_AGENT_CAP, VPS_COMMAND_QUEUE_CAP, VPS_COMMAND_TTL_MS,
+  VPS_POLL_MAX_COMMANDS, VPS_POLL_RATE_PER_MINUTE, VPS_RESULT_GRACE_MS,
+  VPS_RESULT_OUTPUT_CAP_BYTES, VPS_WAITER_CAP_GLOBAL, VPS_WAITER_CAP_PER_ENTRY,
+  VpsCommandBus,
+  type VpsCommandBusOptions, type VpsCommandResult, type VpsWaitOutcome,
+} from "./vpsCommands.js";
+export {
+  DEFAULT_SUPABASE_TIMEOUT_MS,
+  SupabaseStore,
+  supabaseFromEnv,
+  validateSupabaseUrl,
+  type SupabaseFetchImpl,
+  type SupabaseStoreOptions,
+} from "./supabaseStore.js";

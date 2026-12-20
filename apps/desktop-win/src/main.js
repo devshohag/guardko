@@ -8,18 +8,18 @@ import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang } from "./logic/voice.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
+import { resolveMood, MOOD_META, normalizeCharacterState } from "./logic/stateMachine.mjs";
+import { createFoxView } from "./logic/foxSprite.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, voiceLang: "auto" },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto" },
   settingsValid: false, approvingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
   abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
 const escDetector = new DoubleEscDetector();
-const FOX_SRC = { idle:"assets/fox-idle.png", listening:"assets/fox-listening.png",
-  working:"assets/fox-working.png", asking:"assets/fox-asking.png", alert:"assets/fox-alert.png" };
-for (const src of Object.values(FOX_SRC)) { const i = new Image(); i.src = src; } // preload mood swaps
+const foxView = createFoxView({ img: $("fox"), fallback: $("fox-fallback") });
 for (let i = 0; i < 36; i++) { const b = document.createElement("i");
   b.style.height = `${8 + Math.round(26 * Math.abs(Math.sin(i * 1.7)))}px`;
   b.style.animationDelay = `${(i % 12) * 0.08}s`; $("wave").append(b); }
@@ -30,9 +30,10 @@ async function loadSettings() {
     else Object.assign(state.settings, JSON.parse(localStorage.getItem("guardko-settings") ?? "{}"));
   } catch { /* defaults */ }
   state.settings.voiceLang = normalizeVoiceLang(state.settings.voiceLang);
-  $("brain-url").value = state.settings.brainUrl;
-  $("brain-token").value = state.settings.brainToken;
+  $("brain-url").value = state.settings.brainUrl; $("brain-token").value = state.settings.brainToken;
   $("silent").checked = !!state.settings.silent;
+  state.settings.lowPower = !!state.settings.lowPower;
+  $("low-power").checked = state.settings.lowPower; applyLowPower();
   $("voice-lang").value = state.settings.voiceLang;
   const check = state.settings.settingsError
     ? { ok: false, error: state.settings.settingsError }
@@ -44,6 +45,7 @@ async function loadSettings() {
   }
   state.settingsValid = true;
 }
+function applyLowPower() { $("app").dataset.lowPower = String(!!state.settings.lowPower); }
 async function saveSettings() {
   if (invoke) await invoke("save_settings", { settings: state.settings });
   else localStorage.setItem("guardko-settings", JSON.stringify(state.settings)); }
@@ -54,13 +56,10 @@ function render() {
     listening: state.listening, working: state.working,
   });
   $("app").dataset.mood = mood;
-  $("mood-label").textContent = MOOD_META[mood].label;
-  const fox = $("fox");
-  if (fox.dataset.mood !== mood) { fox.dataset.mood = mood; fox.src = FOX_SRC[mood]; }
+  $("mood-label").textContent = MOOD_META[mood].label; foxView.set(mood);
   $("status-dot").style.background = state.connected ? MOOD_META[mood].dot : "#EF4444";
   $("wave").hidden = !state.listening;
-  const idleCard = $("idle-card");
-  idleCard.hidden = mood !== "idle" || pending.length > 0;
+  const idleCard = $("idle-card"); idleCard.hidden = mood !== "idle" || pending.length > 0;
   $("idle-mood").textContent = MOOD_META[mood].label;
   $("idle-line1").textContent = state.connected ? "All Systems Protected" : "Brain disconnected";
   $("idle-line2").textContent = state.connected ? "Online • Ready" : "Offline • Retrying";
@@ -71,8 +70,7 @@ function render() {
   bubble.hidden = !$("drawer").hidden || !state.character.bubble_text;
   bubble.textContent = state.character.bubble_text;
   $("conn-dot").className = state.connected ? "on" : "";
-  renderBrief(); renderConfirm(pending[0] ?? null); renderChat();
-}
+  renderBrief(); renderConfirm(pending[0] ?? null); renderChat(); }
 function renderBrief() {
   const brief = state.character.offline_brief;
   const el = $("brief");
@@ -228,8 +226,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function approvePending(id) {
   if (state.approvingId) return; // in-flight guard: one Confirm at a time
   try { assertSettingsValid(state.settingsValid); } catch (err) { showError(err); return; }
-  state.approvingId = id;
-  state.working = true; render();
+  state.approvingId = id; state.working = true; render();
   const op = state.ops.begin("approve");
   try {
     await brainFetch(`/v1/approve/${encodeURIComponent(id)}`, { method: "POST", body: {}, signal: op.signal });
@@ -239,17 +236,14 @@ async function approvePending(id) {
       setStatus("Stop pressed after Confirm was sent — Brain may already have executed it. Checking…");
     } else showError(err);
   } finally {
-    op.done();
-    state.approvingId = null;
-    state.working = false;
+    op.done(); state.approvingId = null; state.working = false;
   }
   await refreshState();
 }
 async function sendChat(text) {
   try { assertSettingsValid(state.settingsValid); }
   catch (err) { showError(err); $("settings").hidden = false; openDrawer(); return; }
-  const op = state.ops.begin("chat");
-  state.working = true; render();
+  const op = state.ops.begin("chat"); state.working = true; render();
   try {
     const data = await brainFetch("/v1/chat", { method: "POST", body: { message: text }, signal: op.signal });
     if (!op.isCurrent()) return;
@@ -261,8 +255,7 @@ async function sendChat(text) {
       loadChat();
     } else showError(err);
   } finally {
-    op.done();
-    state.working = false; render();
+    op.done(); state.working = false; render();
   }
 }
 function speak(text) {
@@ -290,8 +283,7 @@ function toggleListening() {
   if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
   const rec = new Recognition();
   rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
-  rec.interimResults = true;
-  rec.continuous = false;
+  rec.interimResults = true; rec.continuous = false;
   const session = new VoiceSession($("chat-input").value);
   rec.onresult = (e) => {
     const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
@@ -306,15 +298,13 @@ function toggleListening() {
   catch (err) { showError(err); }
 }
 async function setMode(drawer) {
-  $("drawer").hidden = !drawer;
-  $("app").className = drawer ? "drawer" : "collapsed";
+  $("drawer").hidden = !drawer; $("app").className = drawer ? "drawer" : "collapsed";
   if (invoke) await invoke("set_window_mode", { drawer }).catch(() => {});
   render();
 }
 const openDrawer = () => setMode(true);
 function emergencyStop() {
-  state.generation++;               // cancel stream loop
-  state.abort?.abort();
+  state.generation++; state.abort?.abort(); // cancel stream loop
   const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
   state.recognition?.stop();
   speechSynthesis?.cancel();
@@ -329,6 +319,11 @@ function emergencyStop() {
 }
 $("fox-btn").onclick = () => setMode($("drawer").hidden);
 $("collapse-btn").onclick = () => setMode(false);
+$("low-power").onchange = async (e) => {
+  state.settings.lowPower = e.target.checked; applyLowPower();
+  await saveSettings().catch(showError);
+  setStatus(state.settings.lowPower ? "Low Power (Static) on — animations off." : "Low Power off.");
+};
 $("settings-btn").onclick = () => { $("settings").hidden = !$("settings").hidden; };
 $("mic-btn").onclick = toggleListening;
 $("silent").onchange = async (e) => {
@@ -339,9 +334,7 @@ $("silent").onchange = async (e) => {
 };
 $("composer").onsubmit = (e) => {
   e.preventDefault();
-  const text = $("chat-input").value.trim();
-  if (!text) return;
-  $("chat-input").value = "";
+  const text = $("chat-input").value.trim(); if (!text) return; $("chat-input").value = "";
   sendChat(text);
 };
 $("settings").onsubmit = async (e) => {
@@ -353,13 +346,12 @@ $("settings").onsubmit = async (e) => {
     return;
   }
   $("settings-error").textContent = "";
-  state.settings.brainUrl = check.url;
-  state.settings.brainToken = $("brain-token").value.trim();
+  state.settings.brainUrl = check.url; state.settings.brainToken = $("brain-token").value.trim();
   state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
+  state.settings.lowPower = $("low-power").checked; applyLowPower();
   state.settingsValid = true;
   await saveSettings().catch(showError);
-  state.generation++; state.abort?.abort();
-  await refreshState(); await loadChat();
+  state.generation++; state.abort?.abort(); await refreshState(); await loadChat();
   streamLoop(state.generation);
   setStatus("Settings saved.");
 };
@@ -376,8 +368,7 @@ if (tauri?.event?.listen) {
   tauri.event.listen("guardko://toggle-silent", () => { $("silent").checked = !$("silent").checked; $("silent").onchange({ target: $("silent") }); });
   tauri.event.listen("guardko://show", openDrawer);
 }
-await loadSettings();
-render();
+await loadSettings(); render();
 if (invoke) {
   try {
     const errors = await invoke("shortcut_errors");
@@ -388,9 +379,7 @@ if (invoke) {
   } catch { /* older build without the command */ }
 }
 setInterval(refreshState, 30_000);
-if (state.settingsValid) {
-  await refreshState();
-  await loadChat();
+if (state.settingsValid) { await refreshState(); await loadChat();
   streamLoop(state.generation);
 } else {
   $("settings").hidden = false;

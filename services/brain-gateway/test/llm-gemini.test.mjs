@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import {
   BrainState,
   ChatRateLimiter,
+  DEFAULT_GEMINI_MODEL,
   GeminiLlmRouter,
   InMemoryAuditLog,
   KellaGate,
@@ -74,10 +75,10 @@ describe("gemini llm router", () => {
       assert.equal(r.status, 201);
       assert.equal(r.json.reply.text, "Sob thik ache bro.");
       assert.equal(r.json.llm.mock, false);
-      assert.equal(r.json.llm.model, "gemini-2.5-flash");
+      assert.equal(r.json.llm.model, "gemini-3.5-flash-lite");
       const { url, init, body } = requests[0];
       assert.ok(!url.includes(GEMINI_KEY), "key must not be in URL");
-      assert.match(url, /\/models\/gemini-2\.5-flash:generateContent$/);
+      assert.match(url, /\/models\/gemini-3\.5-flash-lite:generateContent$/);
       assert.equal(init.headers["x-goog-api-key"], GEMINI_KEY);
       assert.equal(init.redirect, "manual");
       assert.match(body.systemInstruction.parts[0].text, /approval card/);
@@ -312,6 +313,11 @@ describe("gemini llm router", () => {
   });
 
   test("env wiring: require-llm fail-fast, strict flag, url/timeout validation", () => {
+    assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite");
+    assert.equal(geminiLlmFromEnv({ GEMINI_API_KEY: GEMINI_KEY }).model, "gemini-3.5-flash-lite");
+    assert.equal(
+      geminiLlmFromEnv({ GEMINI_API_KEY: GEMINI_KEY, GEMINI_MODEL: "gemini-3.8-flash" }).model,
+      "gemini-3.8-flash");
     assert.equal(geminiLlmFromEnv({}).mock, true);
     assert.equal(geminiLlmFromEnv({ GEMINI_API_KEY: GEMINI_KEY }).mock, false);
     assert.throws(() => geminiLlmFromEnv({ GUARDKO_REQUIRE_LLM: "1" }), /GEMINI_API_KEY/);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -22,12 +23,16 @@ type Event struct {
 // BrainClient pushes events outbound to the Cloud Brain. The daemon
 // opens no inbound listener.
 type BrainClient struct {
-	BaseURL    string
-	Token      string
-	HTTP       *http.Client
-	MaxRetries int
-	Backoff    time.Duration
-	Sleep      func(time.Duration)
+	BaseURL string
+	Token   string
+	// CommandToken is the dedicated VPS_AGENT_TOKEN for poll/result;
+	// empty falls back to Token. Event ingest always uses Token.
+	CommandToken string
+	AgentID      string
+	HTTP         *http.Client
+	MaxRetries   int
+	Backoff      time.Duration
+	Sleep        func(time.Duration)
 }
 
 func (c *BrainClient) httpClient() *http.Client {
@@ -119,4 +124,91 @@ func (c *BrainClient) postOnce(ctx context.Context, body []byte) (int, error) {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return resp.StatusCode, nil
+}
+
+func (c *BrainClient) commandToken() string {
+	if c.CommandToken != "" {
+		return c.CommandToken
+	}
+	return c.Token
+}
+
+// doJSON performs one request (no redirect following), returning the
+// status and a capped response body. Tokens never appear in errors.
+func (c *BrainClient) doJSON(ctx context.Context, method, path, token string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("brain request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return resp.StatusCode, nil, fmt.Errorf("brain response read failed: %w", err)
+	}
+	return resp.StatusCode, data, nil
+}
+
+// PollCommands fetches queued commands for this agent (outbound only).
+func (c *BrainClient) PollCommands(ctx context.Context) ([]VpsCommand, error) {
+	agentID := c.AgentID
+	if agentID == "" {
+		agentID = "vps-agent"
+	}
+	status, data, err := c.doJSON(ctx, http.MethodGet,
+		"/v1/vps/commands/poll?agent_id="+url.QueryEscape(agentID),
+		c.commandToken(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("brain command poll returned HTTP %d", status)
+	}
+	var payload struct {
+		Commands []VpsCommand `json:"commands"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, fmt.Errorf("brain command poll returned invalid JSON")
+	}
+	if len(payload.Commands) > 20 {
+		return nil, fmt.Errorf("brain command poll returned too many commands")
+	}
+	return payload.Commands, nil
+}
+
+// PostCommandResult reports one command outcome back to the Brain.
+func (c *BrainClient) PostCommandResult(ctx context.Context, commandID string, result CommandResult) error {
+	agentID := c.AgentID
+	if agentID == "" {
+		agentID = "vps-agent"
+	}
+	result.AgentID = agentID
+	if result.CompletedAt == "" {
+		result.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	status, _, err := c.doJSON(ctx, http.MethodPost,
+		"/v1/vps/commands/"+url.PathEscape(commandID)+"/result",
+		c.commandToken(), body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("brain command result returned HTTP %d", status)
+	}
+	return nil
 }

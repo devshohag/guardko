@@ -24,7 +24,8 @@ import type { FetchImpl } from "./httpClient.js";
 import { redactSensitive, safeErrorMessage } from "./redact.js";
 import type { ChatMessage } from "./state.js";
 
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+/** Free-tier friendly default (500 RPD); override with GEMINI_MODEL. */
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 export const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
 /** Total wall-clock budget for one chat reply (all rounds + tools). */

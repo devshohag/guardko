@@ -20,8 +20,9 @@ type Agent struct {
 	Logger   *slog.Logger
 	Now      func() time.Time
 
-	mu       sync.Mutex
-	lastSent map[string]time.Time
+	mu           sync.Mutex
+	lastSent     map[string]time.Time
+	seenCommands map[string]CommandResult
 }
 
 func (a *Agent) now() time.Time {
@@ -167,7 +168,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.log().Info("guardko vps-agent started",
 		"source", a.Config.Source,
 		"interval", a.Config.CheckInterval.String(),
+		"poll_interval", a.Config.PollInterval.String(),
 		"watch_services", a.Config.WatchServices)
+	// Outbound command polling runs alongside the metrics/alert loop.
+	go a.pollLoop(ctx)
 	for {
 		m, _, err := a.CheckOnce(ctx)
 		if err != nil {
