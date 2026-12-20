@@ -61,6 +61,7 @@ describe("auth + health", () => {
     const r = await req("/health", { token: null });
     assert.equal(r.status, 200);
     assert.equal(r.json.status, "ok");
+    assert.equal(r.json.phase, "1.8");
     assert.equal(r.json.tool_count, 12);
   });
 

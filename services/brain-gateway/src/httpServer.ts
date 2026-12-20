@@ -205,7 +205,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
     if (path === "/health") {
       if (method !== "GET") return sendError(res, 405, "method not allowed");
-      return sendJson(res, 200, { status: "ok", phase: "1.7", tool_count: V1_TOOLS.length });
+      return sendJson(res, 200, { status: "ok", phase: "1.8", tool_count: V1_TOOLS.length });
     }
     if (path.startsWith("/mobile/") || path === "/app" || path.startsWith("/app/")) {
       const handled = await handleMobileHttp(

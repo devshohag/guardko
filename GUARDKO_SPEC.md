@@ -33,6 +33,8 @@ Every action passes through `Kella Policy Gate` before execution:
 3. `CONFIRMED` — High-impact actions (IP block, service restart, site update, pause sending). Requires real human click/tap with a 60-second single-use signed `approval_token`.
 4. `BLOCKED` — Destructive shell patterns (`rm -rf`, `mkfs`, pipe-to-bash, credential reads) and unknown tools. Hard-blocked + logged.
 
+> **Approval countdown note:** a normal `CONFIRMED` pending approval expires in **60 seconds** (matching the 60-second `approval_token`). When the desktop is offline and the pending is escalated to WhatsApp/mobile, the pending window extends to **10 minutes** so the operator can tap Approve/Dismiss from the phone — the countdown may therefore show up to ~600s. The token is still minted at tap time and still expires in 60 seconds; only the tap window is longer.
+
 ## 5. Locked V1 Tool Catalog (12 Tools Total)
 - **Kella (3):** `kella.get_active_threats` (SILENT), `kella.audit_log_summary` (SILENT), `kella.block_ip` (CONFIRMED)
 - **WP / Manage Panel (3):** `wp.site_health_check` (SILENT), `wp.clear_cache` (LOGGED), `wp.backup_or_update_site` (CONFIRMED)

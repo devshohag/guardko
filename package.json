@@ -1,5 +1,5 @@
 {
-  "description": "Guardko V1 monorepo \u2014 Phase 1.1 skeleton and shared contracts",
+  "description": "Guardko V1 monorepo \u2014 Phases 1.1-1.8 complete (Brain, VPS daemon, desktop, mobile PWA)",
   "devDependencies": {
     "@types/node": "^22.20.8",
     "typescript": "^5.7.0"
@@ -11,7 +11,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p packages/contracts/tsconfig.json && tsc -p services/brain-gateway/tsconfig.json",
-    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs services/brain-gateway/test/brain-api.test.mjs services/brain-gateway/test/brain-api-qa.test.mjs services/brain-gateway/test/connectors.test.mjs services/brain-gateway/test/connectors-gemini.test.mjs apps/desktop-win/test/logic.test.mjs services/brain-gateway/test/escalation.test.mjs services/brain-gateway/test/escalation-qa.test.mjs apps/mobile-pwa/test/logic.test.mjs services/brain-gateway/test/llm-gemini.test.mjs services/brain-gateway/test/llm-gemini-minors.test.mjs services/brain-gateway/test/vps-commands.test.mjs services/brain-gateway/test/supabase-store.test.mjs services/brain-gateway/test/connectors-production.test.mjs services/brain-gateway/test/cors.test.mjs",
+    "test": "npm run build && node --test packages/contracts/test/contracts.test.mjs packages/contracts/test/gemini-review.test.mjs services/brain-gateway/test/kella-gate.test.mjs services/brain-gateway/test/kella-gate-qa.test.mjs services/brain-gateway/test/brain-api.test.mjs services/brain-gateway/test/brain-api-qa.test.mjs services/brain-gateway/test/connectors.test.mjs services/brain-gateway/test/connectors-gemini.test.mjs apps/desktop-win/test/logic.test.mjs services/brain-gateway/test/escalation.test.mjs services/brain-gateway/test/escalation-qa.test.mjs apps/mobile-pwa/test/logic.test.mjs services/brain-gateway/test/llm-gemini.test.mjs services/brain-gateway/test/llm-gemini-minors.test.mjs services/brain-gateway/test/vps-commands.test.mjs services/brain-gateway/test/supabase-store.test.mjs services/brain-gateway/test/connectors-production.test.mjs services/brain-gateway/test/cors.test.mjs services/brain-gateway/test/vps-allowlist.test.mjs",
     "smoke": "npm run build && node scripts/smoke.mjs"
   },
   "type": "module",

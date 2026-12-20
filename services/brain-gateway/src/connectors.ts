@@ -28,6 +28,7 @@ import {
   isVpsCommandBus, RESTART_TOOL_ID,
   type VpsCommandQueue, type VpsQueuedCommand,
 } from "./vpsCommands.js";
+import { vpsServiceDenial } from "./vpsAllowlist.js";
 
 export type { VpsCommandQueue, VpsQueuedCommand } from "./vpsCommands.js";
 
@@ -297,6 +298,14 @@ export class ConnectorRegistry {
   }
 
   async #executeVps(action: ActionContract): Promise<ConnectorResult> {
+    // Defense in depth if the registry is ever called without the gate:
+    // non-allowlisted services never reach mock fixtures or the queue.
+    // (Through the gate this is an instant audited DENY before here.)
+    const denial = vpsServiceDenial(action.tool_id, action.params);
+    if (denial) {
+      return this.#error(action, "vps", false, "vps_service_not_allowlisted",
+        denial, null, false);
+    }
     if (this.#mockAll) {
       return {
         ok: true, tool_id: action.tool_id, source: "vps", mock: true,

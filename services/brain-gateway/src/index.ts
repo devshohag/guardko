@@ -1,5 +1,5 @@
 /**
- * Brain Gateway (Phase 1.7): Kella Policy Gate + HTTP/WebSocket API,
+ * Brain Gateway (Phase 1.8): Kella Policy Gate + HTTP/WebSocket API,
  * event bus, character state, offline brief queue, synced chat, and
  * product connectors. Every tool execution goes through
  * KellaGate.execute(); the connector registry runs only on gate ALLOW.
@@ -7,7 +7,7 @@
 import { V1_TOOLS } from "@guardko/contracts";
 
 export const BRAIN_GATEWAY = Object.freeze({
-  phase: "1.7",
+  phase: "1.8",
   status: "brain-gateway-api",
   toolCount: V1_TOOLS.length,
 });
@@ -135,3 +135,6 @@ export {
   type SupabaseStoreOptions,
 } from "./supabaseStore.js";
 export { createCorsPolicy, corsOriginsFromEnv, validateCorsOrigin, type CorsPolicy } from "./cors.js";
+export {
+  isAllowlistedVpsService, VPS_SERVICE_ALLOWLIST, VPS_SERVICE_TOOLS, vpsServiceDenial,
+} from "./vpsAllowlist.js";
