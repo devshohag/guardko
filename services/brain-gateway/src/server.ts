@@ -6,7 +6,10 @@
  *      BRAIN_HOST, product connector config (KELLA_API_URL/TOKEN,
  *      WP_PANEL_API_URL/TOKEN, MAILMON_API_URL/TOKEN) or
  *      GUARDKO_MOCK_CONNECTORS=1, GUARDKO_REQUIRE_LIVE_CONNECTORS=1
- *      (startup fails if any connector would run mock). Fails fast when
+ *      (startup fails if any connector would run mock), GEMINI_API_KEY /
+ *      GEMINI_MODEL / GEMINI_ALLOW_PRIVATE_BASE / GUARDKO_REQUIRE_LLM
+ *      for the chat LLM router.
+ *      Fails fast when
  *      secrets are missing/short
  *      or a connector is partially configured / non-https.
  */
@@ -18,12 +21,14 @@ import { createBrainGateway, type BrainGateway } from "./httpServer.js";
 import { KellaGate } from "./kellaGate.js";
 import { BrainState } from "./state.js";
 import { whatsappFromEnv } from "./whatsapp.js";
+import { geminiLlmFromEnv } from "./llmGemini.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
 
 export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGateway {
   // Require-live WhatsApp checked first so a required live escalation
   // channel fails startup immediately on mock/missing config.
   const whatsapp = whatsappFromEnv(env);
+  const llm = geminiLlmFromEnv(env);
   const apiToken = env.BRAIN_API_TOKEN ?? env.BRAIN_GATEWAY_BEARER_SECRET ?? "";
   const approvalSecret = env.KELLA_APPROVAL_SECRET ?? "";
   if (apiToken.length < 16) {
@@ -73,6 +78,7 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGatew
     state,
     readAudit: (limit) => auditLog.readRecent(limit),
     whatsapp,
+    llm,
     mobileLinkSecret: env.MOBILE_LINK_SECRET ?? approvalSecret,
     pwaDir,
     ...(publicBaseUrl ? { publicBaseUrl } : {}),

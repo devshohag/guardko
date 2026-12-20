@@ -10,7 +10,8 @@
  *   GET  /v1/character/state  CharacterSync contract
  *   POST /v1/character/ack    drain offline brief
  *   GET  /v1/chat             synced chat history
- *   POST /v1/chat             append message, stub assistant reply
+ *   POST /v1/chat             append message, Gemini LLM reply (tool
+ *                             calls only via KellaGate; stub w/o key)
  *   GET  /v1/audit            recent audit entries
  *   GET  /v1/stream           WebSocket upgrade or SSE (bus stream)
  *   POST /v1/desktop/heartbeat  desktop presence (Phase 1.7)
@@ -30,7 +31,10 @@
  * never stack traces, never echo tokens/secrets. Execution uses the
  * injected Phase 1.5 connector registry executor (labelled mock executor
  * only when none is injected).
- * The LLM router is out of scope: chat replies are an explicit stub.
+ * Chat replies come from the Gemini LLM router when GEMINI_API_KEY is
+ * configured (labelled stub otherwise). Model tool calls execute only
+ * through the same gate path as /v1/execute; CONFIRMED calls register a
+ * pending approval for the human Confirm card, never auto-approve.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -47,6 +51,9 @@ import { KellaGate, type GateResult, type ToolExecutor } from "./kellaGate.js";
 import { BrainState } from "./state.js";
 import { EscalationService } from "./escalation.js";
 import { handleMobileHttp } from "./mobileHttp.js";
+import { GeminiLlmRouter } from "./llmGemini.js";
+import { createChatHandler } from "./chatHttp.js";
+import { createExecuteViaGate } from "./gateHttp.js";
 import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
 import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
@@ -77,6 +84,12 @@ export interface BrainGatewayOptions {
   readonly pwaDir?: string;
   readonly desktopOfflineAfterMs?: number;
   readonly ackTimeoutMs?: number;
+  /** Gemini LLM router for chat; defaults to keyless labelled stub. */
+  readonly llm?: GeminiLlmRouter;
+  /** Chat messages per minute per IP (default 30). */
+  readonly chatRateLimitPerMinute?: number;
+  /** Chat messages per minute across all IPs (default 120). */
+  readonly chatGlobalRateLimitPerMinute?: number;
 }
 
 export interface BrainGateway {
@@ -121,6 +134,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       ? { desktopOfflineAfterMs: options.desktopOfflineAfterMs } : {}),
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {}),
   });
+  const llm = options.llm ?? new GeminiLlmRouter();
   const sweepTimer = setInterval(() => { void escalation.sweep(); }, 5_000);
   sweepTimer.unref();
 
@@ -159,35 +173,25 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     bus.publish("character", state.characterState());
   }
 
-  async function gateResponse(res: ServerResponse, result: GateResult<unknown>, action: unknown): Promise<void> {
-    bus.publish("decision", { tool_id: result.tool_id, decision: result.decision });
-    if (result.decision === "NEEDS_APPROVAL") {
-      const pending = state.addPendingApproval(action as ActionContract);
-      publishCharacter();
-      if (!pending.ok) {
-        sendJson(
-          res,
-          429,
-          { ...result, error: "too many pending approvals", pending_approval: null },
-          { "retry-after": "60" },
-        );
-        return;
-      }
-      const escalationResult = pending.deduplicated
-        ? { dispatched: false, reason: "deduplicated" }
-        : await escalation.onPendingCreated(pending.approval);
-      sendJson(res, 202, {
-        ...result,
-        pending_approval: pending.approval,
-        pending_deduplicated: pending.deduplicated,
-        escalation: escalationResult,
-        desktop_online: escalation.desktopOnline(),
-      });
-      return;
-    }
-    publishCharacter();
-    sendJson(res, result.decision === "ALLOW" ? 200 : 403, result);
+  const executeViaGate = createExecuteViaGate({
+    gate: options.gate,
+    executor: options.executor ?? mockExecutor,
+    state, bus, escalation, publishCharacter,
+  });
+
+  async function gateResponse(res: ServerResponse, action: unknown): Promise<void> {
+    const { status, body } = await executeViaGate(action);
+    sendJson(res, status, body, status === 429 ? { "retry-after": "60" } : {});
   }
+
+  const handleChat = createChatHandler({
+    state, bus, llm, executeViaGate, persistErrorField,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.chatRateLimitPerMinute !== undefined
+      ? { rateLimitPerMinute: options.chatRateLimitPerMinute } : {}),
+    ...(options.chatGlobalRateLimitPerMinute !== undefined
+      ? { globalRateLimitPerMinute: options.chatGlobalRateLimitPerMinute } : {}),
+  });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -259,8 +263,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     if (!body.ok) return sendError(res, body.status, body.error);
 
     if (path === "/v1/execute") {
-      const result = await options.gate.execute(body.value, options.executor ?? mockExecutor);
-      return gateResponse(res, result, body.value);
+      return gateResponse(res, body.value);
     }
     if (approveMatch || dismissMatch) {
       let id: string;
@@ -313,18 +316,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       });
     }
     // POST /v1/chat
-    const input = body.value as { message?: unknown } | null;
-    const message = typeof input?.message === "string" ? input.message.trim() : "";
-    if (!message || message.length > 4000) {
-      return sendError(res, 400, "message must be a non-empty string up to 4000 chars");
-    }
-    const userMessage = state.addChat("user", message);
-    const reply = state.addChat(
-      "assistant",
-      "Guardko Brain received your message. (LLM router stub — Phase 1.3)",
-    );
-    bus.publish("chat", { user: userMessage, reply });
-    return sendJson(res, 201, { message: userMessage, reply, ...persistErrorField() });
+    return handleChat(req, res, body.value);
   }
 
   const server = createServer((req, res) => {

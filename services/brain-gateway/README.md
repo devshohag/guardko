@@ -51,10 +51,28 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 | `POST /v1/events/ingest` | Bearer | Critical → mood `alert` + offline brief; warn → brief; info → bubble only |
 | `GET /v1/character/state` | Bearer | CharacterSync contract |
 | `POST /v1/character/ack` | Bearer | Drain offline brief |
-| `GET/POST /v1/chat` | Bearer | Synced chat history; assistant reply is an explicit LLM-router stub |
+| `GET/POST /v1/chat` | Bearer | Synced chat history; Gemini LLM reply with gate-checked tool calls (labelled stub without `GEMINI_API_KEY`) |
 | `GET /v1/audit?limit=` | Bearer | Recent audit entries (hashes only, no secrets) |
 | `GET /v1/stream` | Bearer | WebSocket upgrade (server→client frames, ping/pong/close) or SSE fallback; header auth only, no query tokens |
 
+- **Gemini LLM router** (`src/llmGemini.ts`): set `GEMINI_API_KEY`
+  (Google AI Studio → Get API key; key goes only in the `x-goog-api-key`
+  header, never URL/logs), optional `GEMINI_MODEL` (default
+  `gemini-2.5-flash`), `GEMINI_BASE_URL`, `GEMINI_TIMEOUT_MS` (per round, 30s),
+  `GEMINI_DEADLINE_MS` (total per reply, 90s).
+  `GUARDKO_REQUIRE_LLM=1` fails startup without a key. A
+  private/non-public `GEMINI_BASE_URL` (loopback/RFC1918/ULA/internal
+  host) is rejected unless `GEMINI_ALLOW_PRIVATE_BASE=1` (strict flag,
+  local proxy only; link-local/metadata stays blocked). The model gets
+  function declarations for exactly the 12 locked tools; every
+  functionCall is validated against the catalog and executed through
+  the same KellaGate path as `/v1/execute` — CONFIRMED calls only
+  register a pending approval for the human Confirm card, never
+  auto-approve. Tool loop capped at 4 rounds, 4 tool calls per round
+  and 8 total per reply (excess calls get an error functionResponse and
+  never execute); the Gemini timeout covers the response-body read;
+  chat rate-limited (30/min/IP and 120/min global, stale hits pruned),
+  replies match the user's Bangla/Banglish/English.
 - Zero runtime dependencies: `node:http` + a narrow hand-rolled WebSocket
   stream (`src/wsStream.ts`, server→client only). Swap for `ws` behind the
   same interface if bidirectional messaging is ever needed.
