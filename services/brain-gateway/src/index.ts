@@ -134,3 +134,4 @@ export {
   type SupabaseFetchImpl,
   type SupabaseStoreOptions,
 } from "./supabaseStore.js";
+export { createCorsPolicy, corsOriginsFromEnv, validateCorsOrigin, type CorsPolicy } from "./cors.js";
