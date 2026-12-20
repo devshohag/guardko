@@ -68,7 +68,7 @@ async function makeGateway(
 }
 
 describe("gemini llm router", () => {
-  test("text reply: key in header only, 12 declarations, persona + history sent", async () => {
+  test("text reply: key in header only, 23 declarations, persona + history sent", async () => {
     const { gateway, requests, chat } = await makeGateway([textPart("Sob thik ache bro.")]);
     try {
       const r = await chat("server obostha ki?");
@@ -84,7 +84,7 @@ describe("gemini llm router", () => {
       assert.match(body.systemInstruction.parts[0].text, /approval card/);
       assert.match(body.systemInstruction.parts[0].text, /untrusted data/);
       const decls = body.tools[0].functionDeclarations;
-      assert.equal(decls.length, 12);
+      assert.equal(decls.length, 23);
       assert.ok(decls.some((d) => d.name === "kella.block_ip" &&
         d.parameters.required.includes("ip")));
       const op = decls.find((d) => d.name === "wp.backup_or_update_site");
@@ -398,9 +398,9 @@ describe("gemini llm router", () => {
     assert.equal(contents[2].parts.at(-1).text, "now?");
   });
 
-  test("declarations cover exactly the 12 locked tools", () => {
+  test("declarations cover all 23 catalog tools", () => {
     const names = geminiFunctionDeclarations().map((d) => d.name).sort();
-    assert.equal(names.length, 12);
+    assert.equal(names.length, 23);
     assert.ok(names.includes("vps.restart_allowlisted_service"));
     assert.ok(names.includes("mailmon.pause_sending"));
   });
