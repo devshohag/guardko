@@ -17,7 +17,10 @@ import { ConnectorHttpClient, type FetchImpl } from "./httpClient.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
 import { strictEnvFlag } from "./envFlag.js";
 
-export { validateConnectorBaseUrl } from "./connectorUrl.js";
+export {
+  isPrivateOrNonPublicHost,
+  validateConnectorBaseUrl,
+} from "./connectorUrl.js";
 import type { ToolExecutor } from "./kellaGate.js";
 
 export interface ConnectorResult {

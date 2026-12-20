@@ -51,6 +51,7 @@ export {
   CONNECTOR_ENDPOINTS,
   ConnectorRegistry,
   connectorRegistryFromEnv,
+  isPrivateOrNonPublicHost,
   mockFixture,
   validateConnectorBaseUrl,
   type ConnectorRegistryOptions,
@@ -90,3 +91,29 @@ export {
   type WhatsAppDispatcher,
   type WhatsAppSendResult,
 } from "./whatsapp.js";
+export {
+  ChatRateLimiter,
+  DEFAULT_CHAT_GLOBAL_RATE_LIMIT_PER_MINUTE,
+  DEFAULT_CHAT_RATE_LIMIT_PER_MINUTE,
+  type ChatRateLimitDecision,
+  type ChatRateLimiterOptions,
+} from "./chatHttp.js";
+export {
+  DEFAULT_GEMINI_BASE_URL,
+  DEFAULT_GEMINI_DEADLINE_MS,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_TIMEOUT_MS,
+  GeminiLlmRouter,
+  LLM_STUB_REPLY,
+  MAX_FUNCTION_RESPONSES_PER_ROUND,
+  MAX_TOOL_CALLS_PER_ROUND,
+  MAX_TOOL_CALLS_TOTAL,
+  MAX_TOOL_ROUNDS,
+  geminiFunctionDeclarations,
+  geminiLlmFromEnv,
+  historyToContents,
+  type GeminiLlmOptions,
+  type LlmReply,
+  type LlmToolCallRecord,
+  type LlmToolExecutor,
+} from "./llmGemini.js";
