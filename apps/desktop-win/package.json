@@ -1,7 +1,8 @@
 {
   "name": "@guardko/desktop-win",
   "private": true,
-  "version": "0.1.0",
+  "license": "MIT",
+  "version": "0.2.0",
   "type": "module",
   "description": "Guardko Windows Corner Companion (Tauri v2, vanilla JS frontend)",
   "scripts": {

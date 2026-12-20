@@ -1,0 +1,16 @@
+.git
+node_modules
+**/node_modules
+**/dist
+data
+coverage
+*.log
+# Secrets must never enter the image (runtime env / env_file only).
+.env
+.env.*
+!.env.example
+# Not part of the Brain image.
+apps/desktop-win
+apps/vps-agent
+supabase
+scripts
