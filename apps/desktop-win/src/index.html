@@ -9,13 +9,13 @@
 <body>
 <main id="app" class="collapsed" data-mood="idle">
   <section id="drawer" aria-label="Guardko drawer" hidden>
-    <header id="drawer-head">
-      <span class="logo" aria-hidden="true">
+    <header id="drawer-head" data-tauri-drag-region title="Drag to move">
+      <span class="logo" aria-hidden="true" data-tauri-drag-region>
         <svg viewBox="0 0 48 48"><path d="M24 4 L40 10 V24 Q40 38 24 44 Q8 38 8 24 V10 Z" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
         <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
         <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
       </span>
-      <span class="head-text"><strong>Guardko</strong><small>AI Assistant</small></span>
+      <span class="head-text" data-tauri-drag-region><strong data-tauri-drag-region>Guardko</strong><small data-tauri-drag-region>AI Assistant</small></span>
       <span id="conn-dot" title="Brain connection"></span>
       <span id="mood-label">Idle</span>
       <label id="silent-wrap" title="Silent Mode: no voice, no sounds">
@@ -49,8 +49,10 @@
         </select>
       </label>
       <p class="hint">Stored only in this app's local config on this PC. Never shared.</p>
-      <button type="submit">Save &amp; reconnect</button>
-      <p id="settings-error" role="alert"></p>
+      <div class="settings-actions">
+        <button type="submit">Save &amp; reconnect</button>
+        <p id="settings-error" role="alert"></p>
+      </div>
     </form>
 
     <div id="wave" hidden aria-hidden="true"></div>

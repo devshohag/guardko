@@ -395,3 +395,29 @@ test("confirm buttons: dismiss in flight locks both, labels honestly", () => {
   assert.equal(s.dismissDisabled, true);
   assert.equal(s.dismissLabel, "Cancel");
 });
+
+test("drawer: settings scrolls, Save sticky, header drags, window fits screen", () => {
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  const cap = JSON.parse(readFileSync(
+    new URL("../src-tauri/capabilities/default.json", import.meta.url), "utf8"));
+  const conf = JSON.parse(readFileSync(
+    new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  // Header is a Tauri drag region and the capability allows it.
+  assert.match(html, /id="drawer-head" data-tauri-drag-region/);
+  assert.ok(cap.permissions.includes("core:window:allow-start-dragging"));
+  // Save lives in a sticky actions bar inside a scrollable settings form.
+  assert.match(html, /class="settings-actions">\s*<button type="submit">Save/);
+  assert.match(css, /#settings \{[^}]*overflow-y: auto/);
+  assert.match(css, /#settings \{[^}]*max-height:/);
+  assert.match(css, /\.settings-actions \{ position: sticky; bottom: 0;/);
+  assert.match(css, /#drawer \{[^}]*max-height: calc\(100dvh/);
+  // Window resizable with sane bounds; Rust caps drawer to the monitor
+  // and anchors resize to the dragged bottom-right corner.
+  const win = conf.app.windows[0];
+  assert.equal(win.resizable, true);
+  assert.ok(win.maxHeight >= 560 && win.maxWidth >= 380);
+  assert.match(rust, /h = h\.min\(\(size\.height - 80\.0\)/);
+  assert.match(rust, /pos\.x \+ size\.width, pos\.y \+ size\.height/);
+});
