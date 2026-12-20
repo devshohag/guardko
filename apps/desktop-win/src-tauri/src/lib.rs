@@ -185,18 +185,45 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
 
 /// Dock bottom-right of the primary monitor (above the taskbar work area
 /// approximation: 48px bottom margin), sized for fox or drawer.
-fn dock(window: &WebviewWindow, drawer: bool) {
+fn dock(window: &WebviewWindow, drawer: bool, corner: bool) {
     // Logical (CSS-pixel) size/position throughout: on scaled displays
     // (125%/150%) physical sizing made the fox/drawer shrink and drift.
-    let (w, h) = if drawer { (380.0, 560.0) } else { (96.0, 96.0) };
+    // Drawer height is capped to the monitor so the panel (and its Save
+    // button) can never extend past the screen on short displays.
+    // Resizing keeps the current bottom-right corner anchored, so a
+    // window the user dragged stays where they put it instead of
+    // snapping back to the corner on every open/close.
+    let monitor = window.primary_monitor().ok().flatten();
+    let (mut w, mut h): (f64, f64) = if drawer { (380.0, 560.0) } else { (96.0, 96.0) };
+    if let Some(m) = &monitor {
+        let scale = m.scale_factor();
+        let size = m.size().to_logical::<f64>(scale);
+        w = w.min((size.width - 24.0).max(96.0));
+        h = h.min((size.height - 80.0).max(96.0));
+    }
+    // Current bottom-right anchor (logical), if readable.
+    let anchor = if corner { None } else { window
+        .outer_position()
+        .ok()
+        .zip(window.outer_size().ok())
+        .zip(window.scale_factor().ok())
+        .map(|((pos, size), scale)| {
+            let pos = pos.to_logical::<f64>(scale);
+            let size = size.to_logical::<f64>(scale);
+            (pos.x + size.width, pos.y + size.height)
+        }) };
     let _ = window.set_size(LogicalSize::new(w, h));
-    if let Ok(Some(monitor)) = window.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let size = monitor.size().to_logical::<f64>(scale);
-        let pos = monitor.position().to_logical::<f64>(scale);
-        let x = pos.x + size.width - w - 12.0;
-        let y = pos.y + size.height - h - 56.0;
-        let _ = window.set_position(LogicalPosition::new(x.max(pos.x), y.max(pos.y)));
+    if let Some(m) = &monitor {
+        let scale = m.scale_factor();
+        let size = m.size().to_logical::<f64>(scale);
+        let pos = m.position().to_logical::<f64>(scale);
+        let (right, bottom) = anchor.unwrap_or((
+            pos.x + size.width - 12.0,
+            pos.y + size.height - 56.0,
+        ));
+        let x = (right - w).clamp(pos.x, (pos.x + size.width - w).max(pos.x));
+        let y = (bottom - h).clamp(pos.y, (pos.y + size.height - h).max(pos.y));
+        let _ = window.set_position(LogicalPosition::new(x, y));
     }
 }
 
@@ -205,7 +232,7 @@ fn set_window_mode(app: AppHandle, drawer: bool) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("main window missing")?;
-    dock(&window, drawer);
+    dock(&window, drawer, false);
     let _ = window.set_focus();
     Ok(())
 }
@@ -252,7 +279,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             if let Some(window) = handle.get_webview_window("main") {
-                dock(&window, false);
+                dock(&window, false, true);
             }
             // Global shortcuts. Bare Escape is deliberately NOT registered:
             // it would swallow Esc in every Windows app. Emergency stop is
