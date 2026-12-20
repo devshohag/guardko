@@ -212,7 +212,7 @@ describe("chat + audit + body guards", () => {
     const r = await req("/v1/chat", { method: "POST", body: { message: "status?" } });
     assert.equal(r.status, 201);
     assert.equal(r.json.message.text, "status?");
-    assert.match(r.json.reply.text, /stub/);
+    assert.match(r.json.reply.text, /GEMINI_API_KEY/);
     const history = await req("/v1/chat");
     assert.ok(history.json.messages.length >= 2);
     assert.equal((await req("/v1/chat", { method: "POST", body: { message: "  " } })).status, 400);
