@@ -10,16 +10,27 @@
 <main id="app" class="collapsed" data-mood="idle">
   <section id="drawer" aria-label="Guardko drawer" hidden>
     <header id="drawer-head">
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><path d="M24 4 L40 10 V24 Q40 38 24 44 Q8 38 8 24 V10 Z" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+        <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
+        <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
+      </span>
+      <span class="head-text"><strong>Guardko</strong><small>AI Assistant</small></span>
       <span id="conn-dot" title="Brain connection"></span>
-      <strong>Guardko</strong>
       <span id="mood-label">Idle</span>
       <label id="silent-wrap" title="Silent Mode: no voice, no sounds">
         <input type="checkbox" id="silent" /> Silent
       </label>
       <button id="settings-btn" type="button" title="Settings">⚙</button>
-      <button id="collapse-btn" type="button" title="Collapse">–</button>
+      <button id="collapse-btn" type="button" title="Close">✕</button>
     </header>
 
+    <div id="idle-card" hidden>
+      <div class="idle-title">Guardko AI <span class="active">• Active</span>
+        <span id="idle-mood" class="idle-mood"></span></div>
+      <div class="status-row ok"><span class="check">✓</span><span id="idle-line1">All Systems Protected</span></div>
+      <div class="status-row"><span class="dot-on"></span><span id="idle-line2">Online • Ready</span></div>
+    </div>
     <div id="brief" hidden></div>
     <div id="confirm" hidden></div>
     <div id="chat" aria-live="polite"></div>
@@ -39,10 +50,11 @@
       <p id="settings-error" role="alert"></p>
     </form>
 
+    <div id="wave" hidden aria-hidden="true"></div>
     <form id="composer">
-      <button id="mic-btn" type="button" title="Voice input (Ctrl+Space)">🎙</button>
-      <input id="chat-input" type="text" maxlength="4000" placeholder="Ask Guardko…" autocomplete="off" />
-      <button id="send-btn" type="submit">Send</button>
+      <input id="chat-input" type="text" maxlength="4000" placeholder="Type or talk to Guardko..." autocomplete="off" />
+      <button id="mic-btn" type="button" title="Voice input (Ctrl+Space)" aria-label="Voice input">🎙</button>
+      <button id="send-btn" type="submit" title="Send">➤</button>
     </form>
     <p id="status-line" role="status"></p>
   </section>
@@ -50,27 +62,8 @@
   <button id="fox-btn" type="button" title="Guardko — click to open, Ctrl+Space to talk, double-Esc to stop" aria-label="Open Guardko">
     <span id="bubble" hidden></span>
     <span id="badge" hidden></span>
-    <svg id="fox" viewBox="0 0 96 96" role="img" aria-label="Guardian Fox">
-      <path id="cape" d="M22 78 Q48 92 74 78 L70 52 Q48 62 26 52 Z" fill="#1E3A5F"/>
-      <polygon points="26,38 20,10 42,24" fill="#334155"/>
-      <polygon points="70,38 76,10 54,24" fill="#334155"/>
-      <polygon class="inner-ear" points="27,32 24,16 38,24" fill="#22D3EE"/>
-      <polygon class="inner-ear" points="69,32 72,16 58,24" fill="#22D3EE"/>
-      <ellipse cx="48" cy="46" rx="26" ry="24" fill="#475569"/>
-      <ellipse cx="48" cy="56" rx="15" ry="12" fill="#E2E8F0"/>
-      <circle class="eye" cx="38" cy="44" r="3.4" fill="#0B1120"/>
-      <circle class="eye" cx="58" cy="44" r="3.4" fill="#0B1120"/>
-      <polygon points="44,52 52,52 48,58" fill="#0B1120"/>
-      <rect id="visor" x="28" y="36" width="40" height="14" rx="7" fill="#22D3EE" opacity="0"/>
-      <g id="shield">
-        <path d="M48 66 L60 70 V80 Q60 88 48 92 Q36 88 36 80 V70 Z" fill="#0284C7" stroke="#F59E0B" stroke-width="2"/>
-        <text id="shield-mark" x="48" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#F59E0B"></text>
-      </g>
-      <g id="sound-arcs" fill="none" stroke="#22D3EE" stroke-width="2.4" opacity="0">
-        <path d="M12 40 Q6 48 12 56"/><path d="M84 40 Q90 48 84 56"/>
-      </g>
-      <circle id="status-dot" cx="80" cy="82" r="6" fill="#22C55E" stroke="#0B1120" stroke-width="2"/>
-    </svg>
+    <img id="fox" src="assets/fox-idle.png" alt="Guardian Fox" draggable="false" />
+    <span id="status-dot"></span>
   </button>
 </main>
 <script type="module" src="main.js"></script>

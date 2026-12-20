@@ -57,3 +57,5 @@ store, SSE parser, URL/redaction) is unit-tested with `node --test` and
 wired into the root `npm test`. The Rust/Tauri side was authored on
 Linux without a Windows toolchain — first real compile is the CI
 workflow above or a local Windows `npm run build`.
+
+Fox avatar assets: `src/assets/fox-*.png` are stored base64 in git; run `src/assets/decode-assets.ps1` (Windows) or `decode-assets.sh` before building/running if the PNGs are missing. CI workflow decodes them automatically.

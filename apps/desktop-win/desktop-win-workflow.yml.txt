@@ -31,6 +31,7 @@ jobs:
         run: |
           [IO.File]::WriteAllBytes("apps/desktop-win/src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content -Raw "apps/desktop-win/src-tauri/icons/icon.png.b64")))
           [IO.File]::WriteAllBytes("apps/desktop-win/src-tauri/icons/icon.ico", [Convert]::FromBase64String((Get-Content -Raw "apps/desktop-win/src-tauri/icons/icon.ico.b64")))
+          Get-ChildItem "apps/desktop-win/src/assets/fox-*.png.b64" | ForEach-Object { [IO.File]::WriteAllBytes($_.FullName -replace '\.b64$','', [Convert]::FromBase64String((Get-Content -Raw $_.FullName))) }
       - name: Frontend logic tests
         run: node --test apps/desktop-win/test/logic.test.mjs
       - name: Rust format check

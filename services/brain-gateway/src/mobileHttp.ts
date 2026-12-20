@@ -32,6 +32,11 @@ const PWA_FILES: Readonly<Record<string, string>> = Object.freeze({
   "icon.svg": "image/svg+xml",
   "icon-192.png": "image/png",
   "icon-512.png": "image/png",
+  "assets/fox-idle.png": "image/png",
+  "assets/fox-listening.png": "image/png",
+  "assets/fox-working.png": "image/png",
+  "assets/fox-asking.png": "image/png",
+  "assets/fox-alert.png": "image/png",
 });
 
 const CSP =

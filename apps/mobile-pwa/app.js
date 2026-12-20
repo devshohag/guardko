@@ -40,22 +40,39 @@ function el(tag, className, text) {
   return node;
 }
 
+const FOX_SRC = { idle: "/app/assets/fox-idle.png", listening: "/app/assets/fox-listening.png",
+  working: "/app/assets/fox-working.png", asking: "/app/assets/fox-asking.png", alert: "/app/assets/fox-alert.png" };
+const MOOD_DOT = { idle: "#22C55E", listening: "#22D3EE", working: "#0284C7", asking: "#F59E0B", alert: "#EF4444" };
+for (const src of Object.values(FOX_SRC)) { const i = new Image(); i.src = src; }
+
 function render() {
   if (!character) return;
+  const pendings0 = livePendings(character.pending_approvals, Date.now());
+  const mood = character.mood === "alert" ? "alert" : pendings0.length ? "asking"
+    : (FOX_SRC[character.mood] ? character.mood : "idle");
   $("mood").textContent = `${MOOD_LABELS[character.mood] ?? character.mood} — ${character.bubble_text ?? ""}`;
-  $("fox").textContent = character.mood === "alert" ? "🦊🚨" : "🦊";
+  const fox = $("fox");
+  if (fox.dataset.mood !== mood) { fox.dataset.mood = mood; fox.src = FOX_SRC[mood]; }
+  $("hero").dataset.mood = mood;
+  $("status-dot").style.background = MOOD_DOT[mood];
+  $("alert-banner").hidden = !(mood === "alert" || pendings0.length > 0);
 
   const pendingBox = $("pending");
   pendingBox.replaceChildren();
   const pendings = livePendings(character.pending_approvals, Date.now());
   if (pendings.length === 0) pendingBox.append(el("p", "muted", "None."));
   for (const pending of pendings) {
-    const card = el("div", "card");
+    const critical = mood === "alert" || /block/i.test(pending.summary);
+    const card = el("div", critical ? "card critical" : "card");
+    card.append(el("div", "shield-icon", "!"));
     card.append(el("p", "summary", pending.summary));
+    card.append(el("p", "sub", critical
+      ? "Requires your approval to execute." : `Action: ${pending.tool_id}`));
     const countdown = el("p", "countdown", `Expires in ${formatCountdown(pending.expires_at, Date.now())}`);
     card.append(countdown);
     const row = el("div", "row");
-    const approve = el("button", "", "Approve");
+    const approve = el("button", "approve",
+      /block/i.test(pending.summary) ? "Approve Block" : "Approve");
     const dismiss = el("button", "secondary", "Dismiss");
     approve.disabled = dismiss.disabled = busyId !== null;
     approve.onclick = () => act(pending.id, "approve");

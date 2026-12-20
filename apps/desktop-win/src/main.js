@@ -1,5 +1,3 @@
-// Guardko Corner Companion frontend. All server text via textContent only.
-import { resolveMood, normalizeCharacterState, MOOD_META } from "./logic/stateMachine.mjs";
 import { DoubleEscDetector } from "./logic/doubleEsc.mjs";
 import { secondsLeft, fractionLeft } from "./logic/countdown.mjs";
 import { backoffDelay } from "./logic/backoff.mjs";
@@ -13,21 +11,19 @@ import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = {
-  settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, voiceLang: "auto" },
-  settingsValid: false, approvingId: null,
-  character: normalizeCharacterState(null),
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, voiceLang: "auto" },
+  settingsValid: false, approvingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
-  listening: false, working: false, connected: false,
-  generation: 0, // stream-loop generation, bumped by stop/settings save
-  abort: null, recognition: null, dismissed: new Set(),
-  ops: new OperationTracker(), // per-op abort for approve/chat/ack
-};
+  listening: false, working: false, connected: false, generation: 0,
+  abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
 const escDetector = new DoubleEscDetector();
-const brain = createBrainClient({
-  getSettings: () => state.settings,
-  isSettingsValid: () => state.settingsValid,
-});
+const FOX_SRC = { idle:"assets/fox-idle.png", listening:"assets/fox-listening.png",
+  working:"assets/fox-working.png", asking:"assets/fox-asking.png", alert:"assets/fox-alert.png" };
+for (const src of Object.values(FOX_SRC)) { const i = new Image(); i.src = src; } // preload mood swaps
+for (let i = 0; i < 36; i++) { const b = document.createElement("i");
+  b.style.height = `${8 + Math.round(26 * Math.abs(Math.sin(i * 1.7)))}px`;
+  b.style.animationDelay = `${(i % 12) * 0.08}s`; $("wave").append(b); }
+const brain = createBrainClient({ getSettings: () => state.settings, isSettingsValid: () => state.settingsValid });
 async function loadSettings() {
   try {
     if (invoke) Object.assign(state.settings, await invoke("get_settings"));
@@ -38,8 +34,6 @@ async function loadSettings() {
   $("brain-token").value = state.settings.brainToken;
   $("silent").checked = !!state.settings.silent;
   $("voice-lang").value = state.settings.voiceLang;
-  // Validate what was loaded before connecting anywhere: a tampered or
-  // stale settings file must not send the token to a bad URL.
   const check = state.settings.settingsError
     ? { ok: false, error: state.settings.settingsError }
     : validateBrainUrl(state.settings.brainUrl);
@@ -52,8 +46,7 @@ async function loadSettings() {
 }
 async function saveSettings() {
   if (invoke) await invoke("save_settings", { settings: state.settings });
-  else localStorage.setItem("guardko-settings", JSON.stringify(state.settings));
-}
+  else localStorage.setItem("guardko-settings", JSON.stringify(state.settings)); }
 function render() {
   const pending = state.character.pending_approvals.filter((p) => !state.dismissed.has(p.id));
   const mood = resolveMood({
@@ -62,11 +55,18 @@ function render() {
   });
   $("app").dataset.mood = mood;
   $("mood-label").textContent = MOOD_META[mood].label;
-  $("status-dot").setAttribute("fill", state.connected ? MOOD_META[mood].dot : "#EF4444");
-  $("shield-mark").textContent = mood === "asking" ? "?" : mood === "alert" ? "!" : "";
+  const fox = $("fox");
+  if (fox.dataset.mood !== mood) { fox.dataset.mood = mood; fox.src = FOX_SRC[mood]; }
+  $("status-dot").style.background = state.connected ? MOOD_META[mood].dot : "#EF4444";
+  $("wave").hidden = !state.listening;
+  const idleCard = $("idle-card");
+  idleCard.hidden = mood !== "idle" || pending.length > 0;
+  $("idle-mood").textContent = MOOD_META[mood].label;
+  $("idle-line1").textContent = state.connected ? "All Systems Protected" : "Brain disconnected";
+  $("idle-line2").textContent = state.connected ? "Online • Ready" : "Offline • Retrying";
+  idleCard.querySelector(".status-row:last-child").classList.toggle("off", !state.connected);
   const badgeCount = pending.length + state.character.offline_brief.length;
-  $("badge").hidden = badgeCount === 0;
-  $("badge").textContent = String(badgeCount);
+  $("badge").hidden = badgeCount === 0; $("badge").textContent = String(badgeCount);
   const bubble = $("bubble");
   bubble.hidden = !$("drawer").hidden || !state.character.bubble_text;
   bubble.textContent = state.character.bubble_text;
@@ -92,9 +92,7 @@ function renderBrief() {
   };
   el.append(ack);
 }
-let confirmTimer = null;
-let confirmRenderedId = null;
-let confirmRefs = null;
+let confirmTimer = null, confirmRenderedId = null, confirmRefs = null;
 function renderConfirm(pending) {
   const el = $("confirm");
   if (!pending) {
@@ -103,11 +101,9 @@ function renderConfirm(pending) {
     el.hidden = true; el.textContent = "";
     return;
   }
-  // Same pending already on screen: update in place, never rebuild the
-  // DOM under the user's cursor / an in-flight Confirm click.
   if (confirmRenderedId === pending.id && confirmRefs) {
     refreshConfirmRefs(confirmRefs, pending); // expiry may have moved
-    confirmRefs.title.textContent = `Confirm: ${pending.summary}`;
+    confirmRefs.title.textContent = pending.summary;
     updateConfirmButtons();
     return;
   }
@@ -115,27 +111,32 @@ function renderConfirm(pending) {
   confirmRenderedId = pending.id;
   el.hidden = false;
   el.textContent = "";
-  const title = document.createElement("div");
-  title.textContent = `Confirm: ${pending.summary}`;
+  const icon = document.createElement("div"); icon.className = "shield-icon"; icon.textContent = "!";
+  const title = document.createElement("div"); title.className = "title";
+  title.textContent = pending.summary;
+  const reason = document.createElement("div"); reason.className = "reason";
+  reason.textContent = `Action: ${pending.tool_id}. Confirm within the countdown or it expires.`;
   const bar = document.createElement("div"); bar.className = "bar";
   const fill = document.createElement("div"); bar.append(fill);
-  const label = document.createElement("span");
+  const label = document.createElement("div"); label.className = "count";
   const approve = document.createElement("button");
   approve.className = "approve"; approve.textContent = "Confirm";
   approve.onclick = () => approvePending(pending.id);
   const dismiss = document.createElement("button");
-  dismiss.className = "dismiss"; dismiss.textContent = "Dismiss";
+  dismiss.className = "dismiss"; dismiss.textContent = "Cancel";
   dismiss.onclick = () => { // local dismiss only; no server cancel endpoint yet
     if (state.approvingId) return; // any approval in flight locks all cards
     state.dismissed.add(pending.id); render();
     setStatus("Dismissed locally. It expires on Brain within 60s.");
   };
-  el.append(title, bar, approve, dismiss, label);
+  const actions = document.createElement("div"); actions.className = "actions";
+  actions.append(approve, dismiss);
+  el.append(icon, title, reason, bar, label, actions);
   confirmRefs = { title, fill, label, approve, dismiss, expiresAt: pending.expires_at };
   const tick = () => {
     if (confirmRenderedId !== pending.id || !confirmRefs) return;
     const left = secondsLeft(confirmRefs.expiresAt, Date.now());
-    confirmRefs.label.textContent = ` ${left}s`;
+    confirmRefs.label.textContent = `${left}s left`;
     confirmRefs.fill.style.width = `${Math.round(fractionLeft(confirmRefs.expiresAt, Date.now()) * 100)}%`;
     updateConfirmButtons();
     if (left <= 0 && state.approvingId !== pending.id) { clearInterval(confirmTimer); refreshState(); }
@@ -157,23 +158,23 @@ function renderChat() {
   const el = $("chat");
   el.textContent = "";
   for (const m of state.chat.list()) {
+    const row = document.createElement("div"); row.className = `msg-row ${m.role}`;
+    if (m.role === "assistant") {
+      const av = document.createElement("span"); av.className = "msg-avatar"; av.textContent = "🛡️"; row.append(av);
+    }
     const div = document.createElement("div");
     div.className = `msg ${m.role}`;
     div.textContent = m.text;
-    el.append(div);
+    row.append(div);
+    el.append(row);
   }
-  el.scrollTop = el.scrollHeight;
-}
-function setStatus(text) { $("status-line").textContent = redact(text, state.settings.brainToken); }
-function showError(err) { setStatus(err?.message ?? String(err)); }
-// Throws SETTINGS_INVALID before sending anything when settings are
-// invalid; redirect:"error" so the token is never forwarded on a 3xx.
+  el.scrollTop = el.scrollHeight; }
+const setStatus = (text) => { $("status-line").textContent = redact(text, state.settings.brainToken); };
+const showError = (err) => setStatus(err?.message ?? String(err));
 function brainFetch(path, opts) { return brain.fetchJson(path, opts); }
 async function refreshState() {
   if (!state.settingsValid) { render(); return; }
   try {
-    // Phase 1.7 presence: Brain escalates to WhatsApp/PWA only when
-    // this heartbeat goes stale (desktop offline).
     await brainFetch("/v1/desktop/heartbeat", { method: "POST", body: {} }).catch(() => {});
     state.character = normalizeCharacterState(await brainFetch("/v1/character/state"));
     state.connected = true;
@@ -235,8 +236,6 @@ async function approvePending(id) {
     if (op.isCurrent()) setStatus("Approved and executed.");
   } catch (err) {
     if (isAbortError(err)) {
-      // The request was already sent before the stop; Brain may have
-      // executed it. Never claim it was cancelled — verify via state.
       setStatus("Stop pressed after Confirm was sent — Brain may already have executed it. Checking…");
     } else showError(err);
   } finally {
@@ -293,8 +292,6 @@ function toggleListening() {
   rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
   rec.interimResults = true;
   rec.continuous = false;
-  // Typed text is the baseline: interim/final speech appends after it,
-  // and each final segment submits exactly once.
   const session = new VoiceSession($("chat-input").value);
   rec.onresult = (e) => {
     const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
@@ -382,8 +379,6 @@ if (tauri?.event?.listen) {
 await loadSettings();
 render();
 if (invoke) {
-  // Global-shortcut registration failures (e.g. Ctrl+Space taken by
-  // another app) must be visible, not silently swallowed in Rust.
   try {
     const errors = await invoke("shortcut_errors");
     if (Array.isArray(errors) && errors.length) {
@@ -392,16 +387,12 @@ if (invoke) {
     }
   } catch { /* older build without the command */ }
 }
-// Polling safety net under SSE: unconditional, refreshState itself
-// no-ops while settings are invalid, so saving settings later (or
-// emergency-stop restarting the stream) never loses the poller.
 setInterval(refreshState, 30_000);
 if (state.settingsValid) {
   await refreshState();
   await loadChat();
   streamLoop(state.generation);
 } else {
-  // Invalid/missing settings: do not connect anywhere; open settings.
   $("settings").hidden = false;
   openDrawer();
   setStatus("Brain settings need attention before connecting.");
