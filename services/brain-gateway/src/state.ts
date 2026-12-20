@@ -9,13 +9,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type {
-  ActionContract,
-  CharacterMood,
-  CharacterSyncContract,
-  EventContract,
-  OfflineBriefEntry,
-  PendingApproval,
+import {
+  MAX_EVENT_SUMMARY_CHARS,
+  type ActionContract,
+  type CharacterMood,
+  type CharacterSyncContract,
+  type ConnectorModeSummary,
+  type EventContract,
+  type OfflineBriefEntry,
+  type PendingApproval,
 } from "@guardko/contracts";
 
 export const PENDING_APPROVAL_TTL_MS = 60_000;
@@ -124,6 +126,7 @@ export class BrainState {
   readonly #persistPath: string | undefined;
   readonly #maxPendingApprovals: number;
   readonly #remote: StateRemoteSink | undefined;
+  #connectorModes: (() => ConnectorModeSummary) | undefined;
   #remoteQueue: Promise<void> = Promise.resolve();
   // Local and remote failures tracked separately: a local success must
   // never clear a remote mirror error (or vice versa).
@@ -136,12 +139,15 @@ export class BrainState {
       readonly persistPath?: string;
       readonly maxPendingApprovals?: number;
       readonly remote?: StateRemoteSink;
+      /** Connector mode summary provider, surfaced on character state. */
+      readonly connectorModes?: () => ConnectorModeSummary;
     } = {},
   ) {
     this.#now = options.now ?? Date.now;
     this.#persistPath = options.persistPath;
     this.#maxPendingApprovals = options.maxPendingApprovals ?? MAX_PENDING_APPROVALS;
     this.#remote = options.remote;
+    this.#connectorModes = options.connectorModes;
     if (!Number.isInteger(this.#maxPendingApprovals) || this.#maxPendingApprovals < 1) {
       throw new Error("maxPendingApprovals must be a positive integer");
     }
@@ -163,13 +169,34 @@ export class BrainState {
     return this.#remotePersistError;
   }
 
+  /**
+   * Wire the connector mode provider after construction (server
+   * wiring builds state before the connector registry exists).
+   */
+  setConnectorModeProvider(provider: () => ConnectorModeSummary): void {
+    this.#connectorModes = provider;
+  }
+
+  hasConnectorModeProvider(): boolean {
+    return this.#connectorModes !== undefined;
+  }
+
   characterState(): CharacterSyncContract {
     this.#prunePending();
+    // A throwing provider must never break character sync; omitting
+    // the summary makes clients report setup-needed, never live.
+    let connectors: ConnectorModeSummary | undefined;
+    try {
+      connectors = this.#connectorModes?.();
+    } catch {
+      connectors = undefined;
+    }
     return {
       mood: this.#mood,
       bubble_text: this.#bubbleText,
       pending_approvals: [...this.#pending.values()].map((r) => r.approval),
       offline_brief: [...this.#brief],
+      ...(connectors ? { connectors } : {}),
     };
   }
 
@@ -266,11 +293,14 @@ export class BrainState {
 
   /** Ingest a validated event. critical -> mood alert + brief entry; */
   ingestEvent(event: EventContract): OfflineBriefEntry | null {
-    this.#bubbleText = event.summary;
+    // Contract rejects summaries over 500 chars; truncate here too so
+    // a direct caller bypassing validation cannot bloat bubble/brief.
+    const summary = event.summary.slice(0, MAX_EVENT_SUMMARY_CHARS);
+    this.#bubbleText = summary;
     if (event.severity === "info") return null;
     const entry: OfflineBriefEntry = {
       severity: event.severity,
-      summary: event.summary,
+      summary,
       created_at: new Date(this.#now()).toISOString(),
     };
     this.#brief = [...this.#brief, entry].slice(-MAX_BRIEF_ENTRIES);
