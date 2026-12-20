@@ -32,20 +32,20 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 - Zero raw shell execution (`sh -c` forbidden).
 - Hardened `guardko-agent.service` included; `go test ./...` and Linux `amd64` build pass.
 
-## [ ] Phase 1.5 — V1 Product Connectors (Kella, WP/Manage Panel, Email Monitor)
+## [x] Phase 1.5 — V1 Product Connectors (Kella, WP/Manage Panel, Email Monitor)
 **Goal:** Wire real/adapter HTTP clients for the 9 product tools with timeout, retry, and mock mode for safe local testing.
 **Acceptance Criteria:**
 - All 9 product tools route through Kella Policy Gate before calling external APIs.
 - Mock mode works offline for automated tests.
 
-## [ ] Phase 1.6 — Windows Corner Companion (Tauri v2)
+## [x] Phase 1.6 — Windows Corner Companion (Tauri v2)
 **Goal:** Transparent, always-on-top Tauri v2 desktop app docked at bottom-right with the 5-state Guardian Fox, floating Voice & Chat Drawer, inline 60s Confirm Card, and Double-`Esc` emergency stop.
 **Acceptance Criteria:**
 - Live syncs with Cloud Brain WebSocket/polling.
 - Spoken/typed input stays in persistent chat bubbles; Silent Mode toggle works.
 - Double-`Esc` immediately cancels active work.
 
-## [ ] Phase 1.7 — Mobile PWA & WhatsApp Offline Escalation
+## [x] Phase 1.7 — Mobile PWA & WhatsApp Offline Escalation
 **Goal:** Installable mobile PWA screen + WhatsApp webhook dispatcher when Windows client is offline, with 1-tap `Approve / Dismiss`.
 **Acceptance Criteria:**
 - When desktop heartbeat is offline, critical alerts dispatch to WhatsApp/PWA.
