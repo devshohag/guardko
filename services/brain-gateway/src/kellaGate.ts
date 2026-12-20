@@ -25,6 +25,7 @@ import { ApprovalTokenService, hashParams } from "./approvalTokens.js";
 import type { AuditEntry, AuditLog, GateDecisionKind } from "./auditLog.js";
 import { redactSensitive, safeErrorMessage } from "./redact.js";
 import { sanitizeParams } from "./sanitize.js";
+import { vpsServiceDenial } from "./vpsAllowlist.js";
 
 export interface GateResult<T> {
   readonly decision: GateDecisionKind;
@@ -326,6 +327,13 @@ export class KellaGate {
     const sanitized = sanitizeParams(validated.value.params);
     if (!sanitized.ok) {
       return { ok: false, reason: `blocked: ${sanitized.errors.join("; ")}` };
+    }
+    // Brain-side VPS service allowlist: instant DENY (audited by the
+    // caller) before NEEDS_APPROVAL, token issuance, queueing, or any
+    // daemon wait. The Go daemon re-checks as defense in depth.
+    const vpsDenial = vpsServiceDenial(tool.id, validated.value.params);
+    if (vpsDenial) {
+      return { ok: false, reason: `blocked: ${vpsDenial}` };
     }
     const action: ActionContract =
       options.allowMissingToken && missingToken

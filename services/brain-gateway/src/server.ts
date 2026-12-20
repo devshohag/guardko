@@ -159,7 +159,7 @@ async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? process.env.BRAIN_GATEWAY_PORT ?? "8787");
   const host = process.env.BRAIN_HOST ?? "127.0.0.1";
   const bound = await gateway.listen(port, host);
-  console.log(`Guardko Brain Gateway listening on http://${host}:${bound} (phase 1.7)`);
+  console.log(`Guardko Brain Gateway listening on http://${host}:${bound} (phase 1.8)`);
   const shutdown = (signal: string): void => {
     console.log(`Received ${signal}, shutting down...`);
     void gateway.close().then(() => process.exit(0));
