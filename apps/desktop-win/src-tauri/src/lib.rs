@@ -1,7 +1,7 @@
 //! Guardko Corner Companion (Tauri v2).
 //! Single expandable window: 96x96 fox docked bottom-right, expands to
 //! 380x560 drawer. Rust owns: window placement, global shortcuts
-//! (Ctrl+Space, double-Esc), tray, settings file. JS owns Brain sync/UI.
+//! (Ctrl+Space, Ctrl+Alt+Esc), tray, settings file. JS owns Brain sync/UI.
 //! The Brain token lives only in the app-data settings file (per-user
 //! Windows profile ACLs); it is never logged or sent anywhere except
 //! as the Bearer header to the configured Brain URL by the frontend.
@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -26,6 +25,8 @@ struct Settings {
     brain_token: String,
     #[serde(default)]
     silent: bool,
+    #[serde(default)]
+    low_power: bool,
     #[serde(default = "default_voice_lang")]
     voice_lang: String,
     /// Set by get_settings when the stored Brain URL fails validation,
@@ -45,6 +46,7 @@ impl Default for Settings {
             brain_url: default_brain_url(),
             brain_token: String::new(),
             silent: false,
+            low_power: false,
             voice_lang: default_voice_lang(),
             settings_error: None,
         }
@@ -208,7 +210,6 @@ fn set_window_mode(app: AppHandle, drawer: bool) -> Result<(), String> {
     Ok(())
 }
 
-struct EscState(Mutex<Option<Instant>>);
 struct ShortcutErrors(Mutex<Vec<String>>);
 
 #[tauri::command]
@@ -216,9 +217,17 @@ fn shortcut_errors(state: tauri::State<'_, ShortcutErrors>) -> Vec<String> {
     state.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+fn talk_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL), Code::Space)
+}
+
+/// Global emergency stop: Ctrl+Alt+Escape. Never bare Escape.
+fn emergency_stop_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape)
+}
+
 pub fn run() {
     tauri::Builder::default()
-        .manage(EscState(Mutex::new(None)))
         .manage(ShortcutErrors(Mutex::new(Vec::new())))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -226,23 +235,10 @@ pub fn run() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
-                    let esc = Shortcut::new(None, Code::Escape);
-                    if shortcut == &ctrl_space {
+                    if shortcut == &talk_shortcut() {
                         let _ = app.emit("guardko://toggle-listening", ());
-                    } else if shortcut == &esc {
-                        // Double-Esc within 450ms = emergency stop.
-                        let state = app.state::<EscState>();
-                        let mut last = state.0.lock().unwrap_or_else(|e| e.into_inner());
-                        let now = Instant::now();
-                        let is_double = last
-                            .map(|t| now.duration_since(t).as_millis() <= 450)
-                            .unwrap_or(false);
-                        *last = if is_double { None } else { Some(now) };
-                        drop(last);
-                        if is_double {
-                            let _ = app.emit("guardko://emergency-stop", ());
-                        }
+                    } else if shortcut == &emergency_stop_shortcut() {
+                        let _ = app.emit("guardko://emergency-stop", ());
                     }
                 })
                 .build(),
@@ -258,16 +254,17 @@ pub fn run() {
             if let Some(window) = handle.get_webview_window("main") {
                 dock(&window, false);
             }
-            // Global shortcuts. Note: registering bare Escape system-wide
-            // is the spec'd double-Esc emergency stop; single presses are
-            // swallowed by the shortcut, which is a documented trade-off.
+            // Global shortcuts. Bare Escape is deliberately NOT registered:
+            // it would swallow Esc in every Windows app. Emergency stop is
+            // Ctrl+Alt+Esc globally (Ctrl+Shift+Esc is Task Manager), plus
+            // double-Esc handled inside the Guardko webview only.
             let gs = handle.global_shortcut();
             let mut errors = Vec::new();
-            if let Err(e) = gs.register(Shortcut::new(Some(Modifiers::CONTROL), Code::Space)) {
+            if let Err(e) = gs.register(talk_shortcut()) {
                 errors.push(format!("Ctrl+Space: {e}"));
             }
-            if let Err(e) = gs.register(Shortcut::new(None, Code::Escape)) {
-                errors.push(format!("double-Esc: {e}"));
+            if let Err(e) = gs.register(emergency_stop_shortcut()) {
+                errors.push(format!("Ctrl+Alt+Esc: {e}"));
             }
             if !errors.is_empty() {
                 *handle
@@ -309,7 +306,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_brain_url;
+    use super::{emergency_stop_shortcut, talk_shortcut, validate_brain_url};
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     #[test]
     fn brain_url_validation_mirrors_frontend() {
@@ -330,5 +328,17 @@ mod tests {
         assert!(validate_brain_url("https://brain.example.com/a/../b").is_err());
         assert!(validate_brain_url("https://brain.example.com:99999").is_err());
         assert!(validate_brain_url("not a url").is_err());
+    }
+
+    #[test]
+    fn global_shortcuts_never_use_bare_escape() {
+        assert_eq!(
+            emergency_stop_shortcut(),
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape)
+        );
+        assert_eq!(
+            talk_shortcut(),
+            Shortcut::new(Some(Modifiers::CONTROL), Code::Space)
+        );
     }
 }

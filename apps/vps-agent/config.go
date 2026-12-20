@@ -15,8 +15,13 @@ import (
 // Config is loaded from environment only. Secrets never have defaults:
 // the daemon fails fast when they are missing or too short.
 type Config struct {
-	BrainURL       string
-	BrainToken     string
+	BrainURL   string
+	BrainToken string
+	// VpsAgentToken is the dedicated poll/result token
+	// (VPS_AGENT_TOKEN); empty means fall back to BrainToken.
+	VpsAgentToken  string
+	AgentID        string
+	PollInterval   time.Duration
 	ApprovalSecret string
 	Source         string
 	ProcRoot       string
@@ -46,6 +51,9 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		DiskPath:         envOr(getenv, "GUARDKO_DISK_PATH", "/"),
 		NoncePath:        strings.TrimSpace(getenv("GUARDKO_NONCE_PATH")),
 		AllowMemoryNonce: strings.TrimSpace(getenv("GUARDKO_ALLOW_MEMORY_NONCE")) == "1",
+		VpsAgentToken:    getenv("VPS_AGENT_TOKEN"),
+		AgentID:          envOr(getenv, "GUARDKO_AGENT_ID", "vps-agent"),
+		PollInterval:     5 * time.Second,
 		CheckInterval:    60 * time.Second,
 		AlertCooldown:    15 * time.Minute,
 		DiskCritical:     90,
@@ -65,8 +73,22 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	if len(cfg.ApprovalSecret) < 16 {
 		return cfg, fmt.Errorf("KELLA_APPROVAL_SECRET is required (min 16 characters, same secret as Brain)")
 	}
+	if cfg.VpsAgentToken != "" &&
+		(len(cfg.VpsAgentToken) < 16 || strings.ContainsAny(cfg.VpsAgentToken, " \t\r\n")) {
+		return cfg, fmt.Errorf("VPS_AGENT_TOKEN must be at least 16 characters without whitespace")
+	}
+	if !validAgentID(cfg.AgentID) {
+		return cfg, fmt.Errorf("GUARDKO_AGENT_ID must be 1-64 chars of [A-Za-z0-9._-] starting alphanumeric")
+	}
 	if err := cfg.requireNonceStore(); err != nil {
 		return cfg, err
+	}
+	if v := strings.TrimSpace(getenv("GUARDKO_POLL_INTERVAL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Second || d > time.Minute {
+			return cfg, fmt.Errorf("GUARDKO_POLL_INTERVAL must be a duration in [1s, 60s]")
+		}
+		cfg.PollInterval = d
 	}
 	if v := strings.TrimSpace(getenv("GUARDKO_CHECK_INTERVAL")); v != "" {
 		d, err := time.ParseDuration(v)
@@ -245,4 +267,28 @@ func loadRestartConfig(getenv func(string) string) (Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// validAgentID mirrors the Brain poll-route agent_id validation.
+func validAgentID(id string) bool {
+	if len(id) < 1 || len(id) > 64 {
+		return false
+	}
+	for i, r := range id {
+		alnum := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if alnum || (i > 0 && (r == '.' || r == '_' || r == '-')) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// CommandToken is the bearer for poll/result: dedicated token when
+// configured, else the Brain token (Brain accepts either there).
+func (c Config) CommandToken() string {
+	if c.VpsAgentToken != "" {
+		return c.VpsAgentToken
+	}
+	return c.BrainToken
 }

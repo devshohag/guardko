@@ -5,7 +5,7 @@
  * other subscribers.
  */
 export interface BusMessage {
-  readonly type: "event" | "character" | "chat" | "decision";
+  readonly type: "event" | "character" | "chat" | "decision" | "vps_result";
   readonly data: unknown;
   readonly ts: string;
 }

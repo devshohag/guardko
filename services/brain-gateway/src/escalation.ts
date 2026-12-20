@@ -343,7 +343,7 @@ export class EscalationService {
         body: { error: `pending approval ${taken.reason}` },
       };
     }
-    const issued = this.#gate.requestApproval(taken.record.action);
+    const issued = await this.#gate.requestApprovalAsync(taken.record.action);
     if (!issued.ok || !issued.approval_token) {
       return { status: 409, body: { error: "approval could not be issued" } };
     }

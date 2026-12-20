@@ -38,6 +38,9 @@
     <form id="settings" hidden>
       <label>Brain URL <input id="brain-url" type="url" placeholder="https://brain.example.com" autocomplete="off" /></label>
       <label>Brain token <input id="brain-token" type="password" placeholder="Bearer token" autocomplete="off" /></label>
+      <label title="Disable all animations to save battery/GPU">
+        <input id="low-power" type="checkbox" /> Low Power (Static)
+      </label>
       <label>Voice language
         <select id="voice-lang">
           <option value="auto">Auto (system)</option>
@@ -59,10 +62,19 @@
     <p id="status-line" role="status"></p>
   </section>
 
-  <button id="fox-btn" type="button" title="Guardko — click to open, Ctrl+Space to talk, double-Esc to stop" aria-label="Open Guardko">
+  <button id="fox-btn" type="button" title="Guardko — click to open, Ctrl+Space to talk, Ctrl+Alt+Esc emergency stop (double-Esc in app)" aria-label="Open Guardko">
     <span id="bubble" hidden></span>
     <span id="badge" hidden></span>
-    <img id="fox" src="assets/fox-idle.png" alt="Guardian Fox" draggable="false" />
+    <img id="fox" width="192" height="192" alt="Guardian Fox" draggable="false" hidden />
+    <svg id="fox-fallback" viewBox="0 0 96 96" role="img" aria-label="Guardian Fox">
+      <path d="M22 78 Q48 92 74 78 L70 52 Q48 62 26 52 Z" fill="#1E3A5F"/>
+      <polygon points="26,38 20,10 42,24" fill="#334155"/><polygon points="70,38 76,10 54,24" fill="#334155"/>
+      <polygon points="27,32 24,16 38,24" fill="#22D3EE"/><polygon points="69,32 72,16 58,24" fill="#22D3EE"/>
+      <ellipse cx="48" cy="46" rx="26" ry="24" fill="#475569"/><ellipse cx="48" cy="56" rx="15" ry="12" fill="#E2E8F0"/>
+      <circle cx="38" cy="44" r="3.4" fill="#0B1120"/><circle cx="58" cy="44" r="3.4" fill="#0B1120"/>
+      <polygon points="44,52 52,52 48,58" fill="#0B1120"/>
+      <path d="M48 66 L60 70 V80 Q60 88 48 92 Q36 88 36 80 V70 Z" fill="#0284C7" stroke="#F59E0B" stroke-width="2"/>
+    </svg>
     <span id="status-dot"></span>
   </button>
 </main>

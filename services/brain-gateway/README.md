@@ -58,7 +58,8 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 - **Gemini LLM router** (`src/llmGemini.ts`): set `GEMINI_API_KEY`
   (Google AI Studio → Get API key; key goes only in the `x-goog-api-key`
   header, never URL/logs), optional `GEMINI_MODEL` (default
-  `gemini-2.5-flash`), `GEMINI_BASE_URL`, `GEMINI_TIMEOUT_MS` (per round, 30s),
+  `gemini-3.5-flash-lite`, high free-tier quota of 500 RPD; set
+  `gemini-3.8-flash` for higher reasoning), `GEMINI_BASE_URL`, `GEMINI_TIMEOUT_MS` (per round, 30s),
   `GEMINI_DEADLINE_MS` (total per reply, 90s).
   `GUARDKO_REQUIRE_LLM=1` fails startup without a key. A
   private/non-public `GEMINI_BASE_URL` (loopback/RFC1918/ULA/internal
@@ -79,6 +80,15 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 - Offline brief + chat persist to `BRAIN_STATE_PATH` JSON when set;
   pending approvals/mood are runtime-only (restart drops unconfirmed
   approvals — fail-safe).
+- **Optional Supabase persistence** (Phase 1.8 Task 4): set both
+  `SUPABASE_URL` (https public host only) and
+  `SUPABASE_SERVICE_ROLE_KEY` (server-side only) after applying
+  `supabase/migrations/001_guardko_init.sql`; audit/brief/chat then
+  mirror to Postgres and unread brief + recent chat hydrate on
+  startup. Local JSONL/JSON stays the default; partial config fails
+  startup; audit remains fail-closed — a failed Supabase audit write
+  blocks LOGGED/CONFIRMED execution. Rows carry only the SHA-256
+  `params_hash` + param key names, never raw params or tokens.
 - Body limit 64KB (`413`), malformed JSON `400`, JSON errors only, no
   stack traces or token echo, security headers on JSON/SSE responses.
 
@@ -134,14 +144,19 @@ Config (env; legacy `*_API_BASE_URL` / `*_API_KEY` names also accepted):
 | WP Manage Panel | `WP_PANEL_API_URL` | `WP_PANEL_API_TOKEN` |
 | Email Monitor | `MAILMON_API_URL` | `MAILMON_API_TOKEN` |
 
-- Missing config for a connector → deterministic **mock fixtures labelled
-  `mock:true`** (offline). `GUARDKO_MOCK_CONNECTORS=1`/`true` forces mock for all, `0`/`false` forces
-  live; any other value **fails fast** (a typo must not silently run live).
-  Partial config (URL without token or vice versa) **fails fast** at startup.
-  `GUARDKO_REQUIRE_LIVE_CONNECTORS=1`/`true` (strict values, same parsing)
-  makes startup **fail if any connector is unconfigured or mock mode is
-  on** — set it in production so a missing env pair can never silently
-  serve mock fixtures.
+- Mock semantics (strict flag values; a typo **fails fast**):
+  - `GUARDKO_MOCK_CONNECTORS` **unset** → unconfigured connector runs
+    deterministic **mock fixtures labelled `mock:true`** (dev/offline).
+  - `=1`/`true` → forces mock fixtures for every connector.
+  - `=0`/`false` → **production mode**: configured connectors run live;
+    an unconfigured connector **fails closed per call** with structured
+    `CONNECTOR_NOT_CONFIGURED` (`ok:false`, `mock:false`), never mock
+    data. `describe()` reports it as `not_configured`.
+  - `GUARDKO_REQUIRE_LIVE_CONNECTORS=1`/`true` is stricter: **startup
+    fails** if any connector is unconfigured or mock mode is on.
+    Recommended production: `GUARDKO_MOCK_CONNECTORS=0` +
+    `GUARDKO_REQUIRE_LIVE_CONNECTORS=1`.
+  - Partial config (URL without token or vice versa) **fails fast**.
 - Base URLs must be **https** (plain http only to loopback), no credentials,
   query, or fragment, port 1-65535, no `.`/`..` path segments, and never
   link-local/metadata hosts (`169.254.0.0/16`, `fe80::/10`,
@@ -178,12 +193,21 @@ object/array, and a 2xx body with `ok:false` maps to a structured error.
 
 ### VPS tools
 
-The daemon is outbound-only, so the brain cannot call into it. `vps.*`
-tools return structured `vps_daemon_not_connected` (never fake success)
-unless a `VpsCommandQueue` is injected, in which case the command is
-queued (`{command_id, tool_id, params, queued_at}` — no approval token)
-for a future daemon-poll transport. Note: a CONFIRMED restart approval is
-consumed by the gate before dispatch, so re-approve once connected.
+The daemon is outbound-only, so the brain cannot call into it: `vps.*`
+commands are queued on the command bus (`src/vpsCommands.ts`, 60s TTL,
+cap 20, read-only dedupe) and the daemon polls
+`GET /v1/vps/commands/poll?agent_id=<id>`, executes locally, and posts
+`POST /v1/vps/commands/:command_id/result` (`{agent_id, ok, output?,
+error?, completed_at?}`), resolving the waiting caller with the real
+output. No result in time -> structured `vps_daemon_timeout`, never
+fake success. Poll/result auth accepts the dedicated `VPS_AGENT_TOKEN`
+(scoped to those routes only) or the Brain token. A CONFIRMED restart
+approval is verified + consumed by the gate, then the same signed
+token travels inside the restart command so the daemon verifies and
+consumes it in its own nonce store before restarting; the token is
+never logged, audited, or echoed to the caller. Results update the
+catch-up brief (restart/failure), the event bus (`vps_result`), and
+the audit log (command id + ok only, no output).
 
 ## Mobile PWA + WhatsApp escalation (Phase 1.7)
 
@@ -236,3 +260,39 @@ shows pending approvals with countdown, brief and chat, and uses
 the Notification API for new critical/pending items. Web Push
 (VAPID) is deferred: it needs a push subscription store + VAPID key
 management; polling + notifications + WhatsApp cover V1.
+
+
+> Timed-out VPS restart: a claimed command may still report its result within the 60s grace window after expiry. Check the catch-up brief/audit before re-confirming, or the service may be restarted twice.
+
+## Production wiring checklist + smoke test (Phase 1.8 Task 5)
+
+| Area | Env vars |
+|---|---|
+| Brain auth/gate | `BRAIN_API_TOKEN`, `KELLA_APPROVAL_SECRET` (32-byte random each, required) |
+| Gemini chat | `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `GUARDKO_REQUIRE_LLM=1` |
+| Kella connector | `KELLA_API_URL`, `KELLA_API_TOKEN` |
+| WP panel connector | `WP_PANEL_API_URL`, `WP_PANEL_API_TOKEN` |
+| Mail monitor connector | `MAILMON_API_URL`, `MAILMON_API_TOKEN` |
+| Connector mode | `GUARDKO_MOCK_CONNECTORS=0`, `GUARDKO_REQUIRE_LIVE_CONNECTORS=1` |
+| Supabase (optional) | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
+| WhatsApp escalation | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENT`, `GUARDKO_PUBLIC_BASE_URL`, `GUARDKO_REQUIRE_LIVE_WHATSAPP=1` |
+
+`WHATSAPP_WEBHOOK_URL` is **not used** by the current adapter: escalation
+is outbound-only WhatsApp Cloud API template send, there is no inbound
+webhook route. It is listed in `.env.example` only so nobody wires a
+webhook expecting it to be consumed.
+
+One-command local verification (ephemeral loopback Brain, throwaway
+secrets, labelled mock connectors; prints step results only, exit code
+0/1):
+
+```sh
+npm run smoke
+# PASS GET /health
+# PASS GET /v1/tools lists 12 locked tools
+# PASS CONFIRMED execute returns NEEDS_APPROVAL
+# PASS POST /v1/approve/:id executes (labelled mock)
+# PASS audit log holds ALLOW entry for kella.block_ip
+# PASS no secrets in any response
+# SMOKE OK
+```

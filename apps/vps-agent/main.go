@@ -99,8 +99,11 @@ func run(args []string) error {
 			ProcRoot: cfg.ProcRoot,
 			DiskPath: cfg.DiskPath,
 		},
-		Systemd:  Systemd{Runner: execRunner{}},
-		Brain:    &BrainClient{BaseURL: cfg.BrainURL, Token: cfg.BrainToken},
+		Systemd: Systemd{Runner: execRunner{}},
+		Brain: &BrainClient{
+			BaseURL: cfg.BrainURL, Token: cfg.BrainToken,
+			CommandToken: cfg.VpsAgentToken, AgentID: cfg.AgentID,
+		},
 		Approval: &ApprovalVerifier{Secret: cfg.ApprovalSecret, NoncePath: cfg.NoncePath},
 		Logger:   logger,
 	}

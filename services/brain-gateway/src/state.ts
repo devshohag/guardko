@@ -1,30 +1,10 @@
 /**
- * Brain state (Phase 1.3): character mood/bubble, pending approvals,
- * offline catch-up brief queue, and synced chat history.
- *
- * Persistence is optional: with `persistPath` set, brief + chat are
- * written to a JSON file (atomic-ish tmp+rename, synchronous like the
- * audit log) and reloaded on start, so a Brain restart keeps the
- * catch-up brief. Pending approvals and mood are runtime-only: a
- * restart drops unconfirmed approvals (fail-safe, 60s window anyway)
- * and mood returns to idle. Without persistPath everything is
- * in-memory (tests, ephemeral runs).
- *
- * Pending approvals are capped (default 20) and deduplicated by
- * tool_id + canonical params: repeating an identical CONFIRMED
- * execute returns the existing pending approval with its ORIGINAL
- * expiry (never refreshed, so spam cannot keep a confirm window
- * alive); a new distinct approval beyond the cap is rejected
- * (HTTP 429) instead of growing state unboundedly.
- *
- * Persisted state is untrusted on load: entries are re-validated
- * (severity/role enums, string types/lengths, ISO timestamps,
- * unknown fields stripped) and sliced to the newest
- * MAX_BRIEF_ENTRIES / MAX_CHAT_MESSAGES. Persistence is
- * best-effort: a write failure never fails the mutation (no 500
- * after state already changed, so client retries cannot duplicate
- * brief/chat entries); the error is captured in `persistError()`
- * and surfaced by the HTTP layer as `persist_error`.
+ * Brain state (Phase 1.3): mood/bubble, pending approvals, offline
+ * catch-up brief, synced chat. Optional JSON persistence reloads
+ * brief + chat; pending/mood are runtime-only, capped + deduplicated.
+ * Persisted state is untrusted on load; persistence is best-effort
+ * with persist_error surfaced. Phase 1.8 Task 4: optional remote sink
+ * (Supabase) mirrors brief/chat via a serialized queue.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -55,13 +35,19 @@ export interface PendingApprovalRecord {
   readonly action: ActionContract;
   readonly createdAtMs: number;
   expiresAtMs: number;
-  /** tool_id + canonical params; identical executes dedupe to one pending. */
-  readonly dedupeKey: string;
+  readonly dedupeKey: string; // tool_id + canonical params
 }
 
 export type AddPendingApprovalResult =
   | { readonly ok: true; readonly approval: PendingApproval; readonly deduplicated: boolean }
   | { readonly ok: false; readonly reason: "capacity" };
+
+/** Remote brief/chat mirror (Supabase adapter); all methods may reject. */
+export interface StateRemoteSink {
+  insertBrief(entry: OfflineBriefEntry, source: string): Promise<void>;
+  insertChat(message: ChatMessage): Promise<void>;
+  markBriefRead(): Promise<void>;
+}
 
 export interface ChatMessage {
   readonly id: string;
@@ -92,13 +78,12 @@ function validTimestamp(value: unknown): string | null {
   }
   const parsed = Date.parse(text);
   if (!Number.isFinite(parsed)) return null;
-  // Reject rollover dates (2026-02-30) that Date.parse silently normalizes.
   const [y, mo, d, h, mi, s] = text.split(/[-T:.Z+]/).map(Number);
   const check = new Date(Date.UTC(y!, mo! - 1, d!, h!, mi!, s!));
   const ok = check.getUTCFullYear() === y && check.getUTCMonth() === mo! - 1 &&
     check.getUTCDate() === d && check.getUTCHours() === h &&
     check.getUTCMinutes() === mi && check.getUTCSeconds() === s;
-  return ok ? text : null;
+  return ok ? text : null; // rollover dates rejected
 }
 
 function parseBriefEntry(value: unknown): OfflineBriefEntry | null {
@@ -120,7 +105,6 @@ function parseChatMessage(value: unknown): ChatMessage | null {
   return { id, role: value.role as ChatMessage["role"], text, ts };
 }
 
-/** Canonical dedupe key: sorted param keys, trimmed string values. */
 function pendingDedupeKey(action: ActionContract): string {
   const params: Record<string, string> = {};
   for (const key of Object.keys(action.params).sort()) {
@@ -139,31 +123,44 @@ export class BrainState {
   readonly #now: () => number;
   readonly #persistPath: string | undefined;
   readonly #maxPendingApprovals: number;
-  #persistError: string | null = null;
+  readonly #remote: StateRemoteSink | undefined;
+  #remoteQueue: Promise<void> = Promise.resolve();
+  // Local and remote failures tracked separately: a local success must
+  // never clear a remote mirror error (or vice versa).
+  #localPersistError: string | null = null;
+  #remotePersistError: string | null = null;
 
   constructor(
     options: {
       readonly now?: () => number;
       readonly persistPath?: string;
       readonly maxPendingApprovals?: number;
+      readonly remote?: StateRemoteSink;
     } = {},
   ) {
     this.#now = options.now ?? Date.now;
     this.#persistPath = options.persistPath;
     this.#maxPendingApprovals = options.maxPendingApprovals ?? MAX_PENDING_APPROVALS;
+    this.#remote = options.remote;
     if (!Number.isInteger(this.#maxPendingApprovals) || this.#maxPendingApprovals < 1) {
       throw new Error("maxPendingApprovals must be a positive integer");
     }
     if (this.#persistPath) this.#load();
   }
 
-  /**
-   * Last persistence failure, or null when the last write succeeded
-   * (or persistence is disabled). Mutations succeed in memory even
-   * when this is set; the HTTP layer surfaces it as `persist_error`.
-   */
+  /** Combined local+remote persistence failure, or null when both ok. */
   persistError(): string | null {
-    return this.#persistError;
+    const parts = [this.#localPersistError, this.#remotePersistError]
+      .filter((e): e is string => e !== null);
+    return parts.length > 0 ? parts.join("; ") : null;
+  }
+
+  localPersistError(): string | null {
+    return this.#localPersistError;
+  }
+
+  remotePersistError(): string | null {
+    return this.#remotePersistError;
   }
 
   characterState(): CharacterSyncContract {
@@ -176,12 +173,7 @@ export class BrainState {
     };
   }
 
-  /**
-   * Register a CONFIRMED action awaiting the human Confirm click.
-   * Identical tool+params dedupe to the existing pending approval
-   * (original expiry kept, never refreshed); beyond the cap a new
-   * distinct approval is rejected with reason "capacity".
-   */
+  /** Register a CONFIRMED action awaiting the human Confirm click. */
   addPendingApproval(action: ActionContract): AddPendingApprovalResult {
     this.#prunePending();
     const dedupeKey = pendingDedupeKey(action);
@@ -212,11 +204,7 @@ export class BrainState {
     return { ok: true, approval, deduplicated: false };
   }
 
-  /**
-   * Take (consume) a pending approval for the approve endpoint.
-   * Single-use: the record is removed whether or not it expired, so a
-   * replayed approve id can never execute twice.
-   */
+  /** Take (consume) a pending approval for the approve endpoint. */
   takePendingApproval(
     id: string,
   ): { readonly ok: true; readonly record: PendingApprovalRecord } | { readonly ok: false; readonly reason: "unknown" | "expired" } {
@@ -242,12 +230,7 @@ export class BrainState {
     return [...this.#pending.values()];
   }
 
-  /**
-   * Extend a pending approval window (Phase 1.7 mobile escalation: the
-   * human is away from the desktop, so the 60s desktop confirm window
-   * becomes the mobile window once escalated). Only ever extends, and
-   * the gate approval token minted at tap time stays 60s single-use.
-   */
+  /** Extend a pending approval window (Phase 1.7 mobile escalation: the */
   extendPendingApproval(id: string, expiresAtMs: number): PendingApproval | null {
     const record = this.#pending.get(id);
     if (!record || this.#now() >= record.expiresAtMs) return null;
@@ -267,7 +250,9 @@ export class BrainState {
   }
 
   /** Append a catch-up brief entry (escalation / mobile approve/dismiss). */
-  addBriefEntry(severity: OfflineBriefEntry["severity"], summary: string): OfflineBriefEntry {
+  addBriefEntry(
+    severity: OfflineBriefEntry["severity"], summary: string, source = "brain",
+  ): OfflineBriefEntry {
     const entry: OfflineBriefEntry = {
       severity,
       summary: summary.slice(0, MAX_SUMMARY_CHARS),
@@ -275,15 +260,11 @@ export class BrainState {
     };
     this.#brief = [...this.#brief, entry].slice(-MAX_BRIEF_ENTRIES);
     this.#persist();
+    this.#mirror((sink) => sink.insertBrief(entry, source));
     return entry;
   }
 
-  /**
-   * Ingest a validated event. critical -> mood alert + brief entry;
-   * warn -> brief entry + bubble (mood unchanged unless idle -> asking
-   * is reserved for approvals, so warn keeps current mood); info ->
-   * bubble only. Returns the brief entry when one was queued.
-   */
+  /** Ingest a validated event. critical -> mood alert + brief entry; */
   ingestEvent(event: EventContract): OfflineBriefEntry | null {
     this.#bubbleText = event.summary;
     if (event.severity === "info") return null;
@@ -295,6 +276,7 @@ export class BrainState {
     this.#brief = [...this.#brief, entry].slice(-MAX_BRIEF_ENTRIES);
     if (event.severity === "critical") this.#mood = "alert";
     this.#persist();
+    this.#mirror((sink) => sink.insertBrief(entry, event.source));
     return entry;
   }
 
@@ -305,6 +287,7 @@ export class BrainState {
     if (this.#mood === "alert") this.#refreshMoodAfterPending(true);
     this.#bubbleText = "All caught up.";
     this.#persist();
+    if (drained > 0) this.#mirror((sink) => sink.markBriefRead());
     return drained;
   }
 
@@ -317,11 +300,54 @@ export class BrainState {
     };
     this.#chat = [...this.#chat, message].slice(-MAX_CHAT_MESSAGES);
     this.#persist();
+    this.#mirror((sink) => sink.insertChat(message));
     return message;
   }
 
   chatHistory(limit = 100): readonly ChatMessage[] {
     return this.#chat.slice(-Math.max(1, Math.min(limit, MAX_CHAT_MESSAGES)));
+  }
+
+  /** Merge remote brief/chat (Supabase startup hydration) into local */
+  hydrateRemote(remote: {
+    readonly brief?: readonly unknown[];
+    readonly chat?: readonly unknown[];
+  }): void {
+    if (remote.brief) {
+      const seen = new Set(this.#brief.map((e) => `${e.created_at}\n${e.summary}`));
+      const fresh = remote.brief.map(parseBriefEntry)
+        .filter((e): e is OfflineBriefEntry => e !== null)
+        .filter((e) => !seen.has(`${e.created_at}\n${e.summary}`));
+      this.#brief = [...this.#brief, ...fresh]
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .slice(-MAX_BRIEF_ENTRIES);
+      if (this.#brief.some((e) => e.severity === "critical")) this.#mood = "alert";
+    }
+    if (remote.chat) {
+      const seen = new Set(this.#chat.map((m) => m.id));
+      const fresh = remote.chat.map(parseChatMessage)
+        .filter((m): m is ChatMessage => m !== null && !seen.has(m.id));
+      this.#chat = [...this.#chat, ...fresh]
+        .sort((a, b) => a.ts.localeCompare(b.ts))
+        .slice(-MAX_CHAT_MESSAGES);
+    }
+    this.#persist();
+  }
+
+  #mirror(operation: (sink: StateRemoteSink) => Promise<void>): void {
+    if (!this.#remote) return;
+    const sink = this.#remote;
+    this.#remoteQueue = this.#remoteQueue
+      .then(() => operation(sink))
+      .then(() => { this.#remotePersistError = null; })
+      .catch((error: unknown) => {
+        this.#remotePersistError = error instanceof Error
+          ? `remote persist failed: ${error.message}` : "remote persist failed";
+      });
+  }
+
+  async flushRemote(): Promise<void> {
+    await this.#remoteQueue;
   }
 
   #refreshMoodAfterPending(force = false): void {
@@ -362,18 +388,13 @@ export class BrainState {
           .slice(-MAX_CHAT_MESSAGES);
       }
       if (this.#brief.some((e) => e.severity === "critical")) this.#mood = "alert";
-    } catch {
-      // Missing/corrupt/hostile state file: start empty, never crash.
+    } catch { // missing/corrupt state file: start empty, never crash
       this.#brief = [];
       this.#chat = [];
     }
   }
 
-  /**
-   * Best-effort persist: failures are captured in #persistError and
-   * surfaced to callers, never thrown after the in-memory mutation
-   * already succeeded (a 500 there invites duplicate retries).
-   */
+  /** Best-effort persist: failures captured in #localPersistError and */
   #persist(): void {
     if (!this.#persistPath) return;
     try {
@@ -382,9 +403,9 @@ export class BrainState {
       const tmp = `${this.#persistPath}.tmp`;
       writeFileSync(tmp, JSON.stringify(data), "utf8");
       renameSync(tmp, this.#persistPath);
-      this.#persistError = null;
+      this.#localPersistError = null;
     } catch (error) {
-      this.#persistError =
+      this.#localPersistError =
         error instanceof Error ? `state persist failed: ${error.message}` : "state persist failed";
     }
   }

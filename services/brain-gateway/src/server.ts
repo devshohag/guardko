@@ -8,14 +8,18 @@
  *      GUARDKO_MOCK_CONNECTORS=1, GUARDKO_REQUIRE_LIVE_CONNECTORS=1
  *      (startup fails if any connector would run mock), GEMINI_API_KEY /
  *      GEMINI_MODEL / GEMINI_ALLOW_PRIVATE_BASE / GUARDKO_REQUIRE_LLM
- *      for the chat LLM router.
+ *      for the chat LLM router, VPS_AGENT_TOKEN (dedicated daemon
+ *      poll/result token, falls back to BRAIN_API_TOKEN),
+ *      VPS_COMMAND_WAIT_MS, SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
+ *      (optional Postgres mirror for audit/brief/chat; local JSONL/JSON
+ *      stays the default and audit remains fail-closed).
  *      Fails fast when
  *      secrets are missing/short
  *      or a connector is partially configured / non-https.
  */
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FileAuditLog } from "./auditLog.js";
+import { CompositeAuditLog, FileAuditLog, type AuditLog } from "./auditLog.js";
 import { connectorRegistryFromEnv } from "./connectors.js";
 import { createBrainGateway, type BrainGateway } from "./httpServer.js";
 import { KellaGate } from "./kellaGate.js";
@@ -23,8 +27,17 @@ import { BrainState } from "./state.js";
 import { whatsappFromEnv } from "./whatsapp.js";
 import { geminiLlmFromEnv } from "./llmGemini.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
+import { VpsCommandBus } from "./vpsCommands.js";
+import { createDefaultVpsBus } from "./vpsHttp.js";
+import { EventBus } from "./eventBus.js";
+import { supabaseFromEnv } from "./supabaseStore.js";
 
-export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGateway {
+export type EnvBrainGateway = BrainGateway & {
+  /** Present only when Supabase is configured; resolves after hydration. */
+  readonly supabaseHydration?: Promise<void>;
+};
+
+export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGateway {
   // Require-live WhatsApp checked first so a required live escalation
   // channel fails startup immediately on mock/missing config.
   const whatsapp = whatsappFromEnv(env);
@@ -37,12 +50,41 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGatew
   if (approvalSecret.length < 16) {
     throw new Error("KELLA_APPROVAL_SECRET is required (>=16 chars; use openssl rand -hex 32)");
   }
-  const auditLog = new FileAuditLog(env.KELLA_AUDIT_LOG_PATH ?? "./data/kella-audit.jsonl");
+  const fileAuditLog = new FileAuditLog(env.KELLA_AUDIT_LOG_PATH ?? "./data/kella-audit.jsonl");
+  // Optional Supabase mirror: local JSONL stays first; the composite
+  // rejects if either sink fails, so LOGGED/CONFIRMED fail closed.
+  const supabase = supabaseFromEnv(env);
+  const auditLog: AuditLog = supabase
+    ? new CompositeAuditLog([fileAuditLog, supabase])
+    : fileAuditLog;
   const gate = new KellaGate({ secret: approvalSecret, auditLog });
-  const state = new BrainState(
-    env.BRAIN_STATE_PATH ? { persistPath: env.BRAIN_STATE_PATH } : {},
-  );
-  const connectors = connectorRegistryFromEnv(env);
+  const state = new BrainState({
+    ...(env.BRAIN_STATE_PATH ? { persistPath: env.BRAIN_STATE_PATH } : {}),
+    ...(supabase ? { remote: supabase } : {}),
+  });
+  const vpsAgentToken = env.VPS_AGENT_TOKEN?.trim() || undefined;
+  if (vpsAgentToken !== undefined &&
+      (vpsAgentToken.length < 16 || /\s/.test(vpsAgentToken))) {
+    throw new Error("VPS_AGENT_TOKEN must be at least 16 characters without whitespace");
+  }
+  let vpsWaitMs: number | undefined;
+  if (env.VPS_COMMAND_WAIT_MS !== undefined && env.VPS_COMMAND_WAIT_MS.trim() !== "") {
+    vpsWaitMs = Number(env.VPS_COMMAND_WAIT_MS);
+    if (!Number.isFinite(vpsWaitMs) || vpsWaitMs < 1_000 || vpsWaitMs > 55_000) {
+      throw new Error("VPS_COMMAND_WAIT_MS must be within 1000..55000");
+    }
+  }
+  // One shared bus: connector queues vps.* commands, daemon polls them.
+  const bus = new EventBus();
+  const vpsCommands: VpsCommandBus = createDefaultVpsBus({
+    state, bus,
+    publishCharacter: () => bus.publish("character", state.characterState()),
+    appendAudit: (entry) => auditLog.append(entry),
+  });
+  const connectors = connectorRegistryFromEnv(env, {
+    vpsQueue: vpsCommands,
+    ...(vpsWaitMs !== undefined ? { vpsWaitMs } : {}),
+  });
   const publicBaseUrl = env.GUARDKO_PUBLIC_BASE_URL
     ? validateConnectorBaseUrl("GUARDKO_PUBLIC_BASE_URL", env.GUARDKO_PUBLIC_BASE_URL)
     : undefined;
@@ -71,12 +113,16 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGatew
         "(initial pending confirm window is 60s)");
     }
   }
-  return createBrainGateway({
+  const gateway = createBrainGateway({
     apiToken,
     gate,
     executor: connectors.executor,
     state,
-    readAudit: (limit) => auditLog.readRecent(limit),
+    bus,
+    vpsCommands,
+    ...(vpsAgentToken ? { vpsAgentToken } : {}),
+    appendAudit: (entry) => auditLog.append(entry),
+    readAudit: (limit) => fileAuditLog.readRecent(limit),
     whatsapp,
     llm,
     mobileLinkSecret: env.MOBILE_LINK_SECRET ?? approvalSecret,
@@ -86,10 +132,28 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): BrainGatew
       ? { desktopOfflineAfterMs: offlineAfter } : {}),
     ...(ackTimeout !== undefined ? { ackTimeoutMs: ackTimeout } : {}),
   });
+  if (supabase) {
+    // Startup hydration from Postgres (unread brief + recent chat).
+    // Read failure is surfaced, not fatal: local state still serves and
+    // audit writes remain fail-closed on every action.
+    const hydration = (async (): Promise<void> => {
+      const [brief, chat] = await Promise.all([
+        supabase.readBrief(), supabase.readChat(),
+      ]);
+      state.hydrateRemote({ brief, chat });
+    })();
+    hydration.catch((error: unknown) => {
+      console.error("Supabase hydration failed:",
+        error instanceof Error ? error.message : "unknown error");
+    });
+    return Object.assign(gateway, { supabaseHydration: hydration });
+  }
+  return gateway;
 }
 
 async function main(): Promise<void> {
   const gateway = gatewayFromEnv();
+  await gateway.supabaseHydration?.catch(() => undefined);
   const port = Number(process.env.PORT ?? process.env.BRAIN_GATEWAY_PORT ?? "8787");
   const host = process.env.BRAIN_HOST ?? "127.0.0.1";
   const bound = await gateway.listen(port, host);

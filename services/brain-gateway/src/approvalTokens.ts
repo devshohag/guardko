@@ -61,6 +61,14 @@ export class ApprovalTokenService {
   readonly #ttlMs: number;
   /** Consumed nonce -> expiry ms. Pruned once expired. */
   readonly #consumedNonces = new Map<string, number>();
+  /**
+   * In-flight nonce -> expiry ms: reserved synchronously before the
+   * gate awaits an async audit sink, so a concurrent replay of the
+   * same token is denied before it can write a second ALLOW audit
+   * entry. Released if the audit write fails (token stays usable);
+   * converted to consumed once the audit is durable.
+   */
+  readonly #inFlightNonces = new Map<string, number>();
 
   constructor(options: {
     readonly secret: string;
@@ -152,19 +160,41 @@ export class ApprovalTokenService {
       return { ok: false, reason: "approval_token was issued for different params" };
     }
     this.#prune();
-    if (this.#consumedNonces.has(payload.nonce)) {
+    if (this.#consumedNonces.has(payload.nonce) || this.#inFlightNonces.has(payload.nonce)) {
       return { ok: false, reason: "approval_token already used (replay denied)" };
     }
     return { ok: true, payload };
   }
 
   /**
+   * Reserve a verified token's nonce synchronously, before any await
+   * (async audit). Returns false if already consumed or in flight, so
+   * a concurrent replay never reaches the audit ALLOW write.
+   */
+  reserve(payload: ApprovalTokenPayload): boolean {
+    this.#prune();
+    if (this.#consumedNonces.has(payload.nonce) || this.#inFlightNonces.has(payload.nonce)) {
+      return false;
+    }
+    this.#inFlightNonces.set(payload.nonce, payload.exp);
+    return true;
+  }
+
+  /** Release a reservation (audit write failed; token stays usable). */
+  release(payload: ApprovalTokenPayload): void {
+    this.#inFlightNonces.delete(payload.nonce);
+  }
+
+  /**
    * Consume a verified token's nonce. Returns false if it was already
-   * consumed (replay), so the caller must not execute.
+   * consumed (replay), so the caller must not execute. A nonce this
+   * caller reserved is converted from in-flight to consumed.
    */
   consume(payload: ApprovalTokenPayload): boolean {
     this.#prune();
+    if (this.#now() >= payload.exp) return false; // expired during audit await
     if (this.#consumedNonces.has(payload.nonce)) return false;
+    this.#inFlightNonces.delete(payload.nonce);
     this.#consumedNonces.set(payload.nonce, payload.exp);
     return true;
   }
@@ -177,6 +207,9 @@ export class ApprovalTokenService {
     const now = this.#now();
     for (const [nonce, exp] of this.#consumedNonces) {
       if (now >= exp) this.#consumedNonces.delete(nonce);
+    }
+    for (const [nonce, exp] of this.#inFlightNonces) {
+      if (now >= exp) this.#inFlightNonces.delete(nonce);
     }
   }
 }

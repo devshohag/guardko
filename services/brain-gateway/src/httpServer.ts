@@ -1,40 +1,14 @@
 /**
- * Brain Gateway HTTP/WebSocket API (Phases 1.3-1.7).
- *
- * Routes:
- *   GET  /health              unauthenticated liveness only, no data
- *   GET  /v1/tools            12 locked V1 tools
- *   POST /v1/execute          action through KellaGate (connector executor)
- *   POST /v1/approve/:id      human confirm: issue token + execute once
- *   POST /v1/events/ingest    validate + ingest an Event contract
- *   GET  /v1/character/state  CharacterSync contract
- *   POST /v1/character/ack    drain offline brief
- *   GET  /v1/chat             synced chat history
- *   POST /v1/chat             append message, Gemini LLM reply (tool
- *                             calls only via KellaGate; stub w/o key)
- *   GET  /v1/audit            recent audit entries
- *   GET  /v1/stream           WebSocket upgrade or SSE (bus stream)
- *   POST /v1/desktop/heartbeat  desktop presence (Phase 1.7)
- *   GET  /v1/desktop/presence   online/offline + escalation status
- *   POST /v1/dismiss/:id      dismiss pending without executing
- *   GET  /mobile/approve|dismiss?token=  signed-link landing (never executes)
- *   POST /mobile/confirm      signed-link POST confirm (single-use)
- *   GET  /app/*               installable mobile PWA (static whitelist)
- *
- * Auth: every /v1/* route (reads included) requires exactly
- * `Authorization: Bearer <BRAIN_API_TOKEN>` (single space, no padded
- * token), timing-safe compared. Failed auth is rate-limited per IP
- * (default 30 failures / 60s -> 429, see authRateLimit.ts); /health
- * is exempt. Pending CONFIRMED approvals are capped + deduplicated
- * in BrainState (new distinct approval beyond cap -> 429).
- * No query-string tokens (they leak into logs). Errors are JSON,
- * never stack traces, never echo tokens/secrets. Execution uses the
- * injected Phase 1.5 connector registry executor (labelled mock executor
- * only when none is injected).
- * Chat replies come from the Gemini LLM router when GEMINI_API_KEY is
- * configured (labelled stub otherwise). Model tool calls execute only
- * through the same gate path as /v1/execute; CONFIRMED calls register a
- * pending approval for the human Confirm card, never auto-approve.
+ * Brain Gateway HTTP/WebSocket API (Phases 1.3-1.8). Routes: /health,
+ * /v1/tools|execute|approve/:id|dismiss/:id|events/ingest|
+ * character/state|ack|chat|audit|stream|desktop/heartbeat|presence,
+ * /v1/vps/commands/poll + /:id/result (daemon outbound polling),
+ * /mobile/approve|dismiss|confirm (signed links, GET never executes),
+ * /app/* (mobile PWA). Auth: Bearer BRAIN_API_TOKEN on all /v1/*
+ * (dedicated VPS_AGENT_TOKEN only on vps command routes), strict
+ * format, timing-safe, failed-auth rate-limited; no query tokens.
+ * Execution only via KellaGate + connector executor; chat LLM tool
+ * calls use the same gate path, CONFIRMED never auto-approves.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -57,6 +31,8 @@ import { createExecuteViaGate } from "./gateHttp.js";
 import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
 import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
+import { VpsCommandBus } from "./vpsCommands.js";
+import { createDefaultVpsBus, handleVpsHttp, isVpsCommandPath } from "./vpsHttp.js";
 
 export interface BrainGatewayOptions {
   /** Bearer token for all /v1/* routes. Injected, never hardcoded. */
@@ -90,6 +66,13 @@ export interface BrainGatewayOptions {
   readonly chatRateLimitPerMinute?: number;
   /** Chat messages per minute across all IPs (default 120). */
   readonly chatGlobalRateLimitPerMinute?: number;
+  /** Dedicated daemon token: valid ONLY on /v1/vps/commands/* routes.
+   *  Falls back to the Brain token when unset. */
+  readonly vpsAgentToken?: string;
+  /** Shared command bus (same instance the connector registry uses). */
+  readonly vpsCommands?: VpsCommandBus;
+  /** Audit append for daemon results (never logs output/tokens). */
+  readonly appendAudit?: (entry: AuditEntry) => void | Promise<void>;
 }
 
 export interface BrainGateway {
@@ -97,6 +80,7 @@ export interface BrainGateway {
   readonly state: BrainState;
   readonly bus: EventBus;
   readonly escalation: EscalationService;
+  readonly vpsCommands: VpsCommandBus;
   listen(port: number, host?: string): Promise<number>;
   close(): Promise<void>;
 }
@@ -113,6 +97,11 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     throw new Error("BRAIN_API_TOKEN must be at least 16 characters");
   }
   const tokenHash = sha256(options.apiToken);
+  if (options.vpsAgentToken !== undefined &&
+      (options.vpsAgentToken.length < 16 || /\s/.test(options.vpsAgentToken))) {
+    throw new Error("VPS_AGENT_TOKEN must be at least 16 characters without whitespace");
+  }
+  const vpsTokenHash = options.vpsAgentToken ? sha256(options.vpsAgentToken) : null;
   const state = options.state ?? new BrainState();
   const bus = options.bus ?? new EventBus();
   const maxBody = options.maxBodyBytes ?? DEFAULT_MAX_BODY;
@@ -134,17 +123,26 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       ? { desktopOfflineAfterMs: options.desktopOfflineAfterMs } : {}),
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {}),
   });
+  const vpsCommands = options.vpsCommands ?? createDefaultVpsBus({
+    state, bus, publishCharacter,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.appendAudit ? { appendAudit: options.appendAudit } : {}),
+  });
   const llm = options.llm ?? new GeminiLlmRouter();
   const sweepTimer = setInterval(() => { void escalation.sweep(); }, 5_000);
   sweepTimer.unref();
 
-  function authorized(req: IncomingMessage): boolean {
+  function authorized(req: IncomingMessage, allowVpsToken = false): boolean {
     const header = req.headers.authorization;
     if (typeof header !== "string") return false;
     // Strict format: "Bearer" (scheme case-insensitive, RFC 7235) + single space + exact token, no padding.
     const match = /^Bearer ([^\s]+)$/i.exec(header);
     if (!match) return false;
-    return timingSafeEqual(sha256(match[1] as string), tokenHash);
+    const presented = sha256(match[1] as string);
+    if (timingSafeEqual(presented, tokenHash)) return true;
+    // Dedicated daemon token is scoped to vps command routes only.
+    return allowVpsToken && vpsTokenHash !== null &&
+      timingSafeEqual(presented, vpsTokenHash);
   }
 
   /**
@@ -152,10 +150,12 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
    * exhausts its failed-auth budget, even for the correct token,
    * until the window expires. Success clears the budget.
    */
-  function authCheck(req: IncomingMessage): "ok" | "unauthorized" | "limited" {
+  function authCheck(
+    req: IncomingMessage, allowVpsToken = false,
+  ): "ok" | "unauthorized" | "limited" {
     const ip = req.socket.remoteAddress ?? "unknown";
     if (authLimiter.isLimited(ip)) return "limited";
-    if (authorized(req)) {
+    if (authorized(req, allowVpsToken)) {
       authLimiter.clear(ip);
       return "ok";
     }
@@ -210,12 +210,16 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       if (handled) return;
     }
     if (!path.startsWith("/v1/")) return sendError(res, 404, "not found");
-    const auth = authCheck(req);
+    const auth = authCheck(req, isVpsCommandPath(path));
     if (auth === "limited") {
       return sendJson(res, 429, { error: "too many failed auth attempts" }, { "retry-after": "60" });
     }
     if (auth !== "ok") return sendError(res, 401, "unauthorized");
 
+    if (isVpsCommandPath(path)) {
+      await handleVpsHttp(vpsCommands, req, res, path, method, url);
+      return;
+    }
     if (path === "/v1/tools" && method === "GET") {
       return sendJson(res, 200, { tools: V1_TOOLS });
     }
@@ -360,6 +364,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     state,
     bus,
     escalation,
+    vpsCommands,
     listen(port: number, host = "127.0.0.1"): Promise<number> {
       return new Promise((resolve, reject) => {
         server.once("error", reject);

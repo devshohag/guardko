@@ -36,8 +36,39 @@ export interface AuditEntry {
 export const AUDIT_TAIL_MAX_BYTES = 1024 * 1024;
 
 export interface AuditLog {
-  /** Append one entry durably. Throws on write failure (fail-closed). */
-  append(entry: AuditEntry): void;
+  /**
+   * Append one entry durably. Throws/rejects on write failure; the gate
+   * awaits it before executing, so async sinks (Supabase) fail closed
+   * exactly like the synchronous file log.
+   */
+  append(entry: AuditEntry): void | Promise<void>;
+}
+
+/**
+ * Fan-out audit log (Phase 1.8 Task 4): every sink is attempted in
+ * order (local JSONL first, then the optional Supabase mirror); if any
+ * sink fails, append rejects with the first error so LOGGED/CONFIRMED
+ * actions fail closed even when only the remote mirror is down.
+ */
+export class CompositeAuditLog implements AuditLog {
+  readonly #logs: readonly AuditLog[];
+
+  constructor(logs: readonly AuditLog[]) {
+    if (logs.length === 0) throw new Error("CompositeAuditLog requires at least one sink");
+    this.#logs = [...logs];
+  }
+
+  async append(entry: AuditEntry): Promise<void> {
+    let firstError: unknown;
+    for (const log of this.#logs) {
+      try {
+        await log.append(entry);
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) throw firstError;
+  }
 }
 
 /** Append-only JSONL file audit log with an injected path. */

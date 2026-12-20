@@ -1,4 +1,4 @@
-# Guardko VPS Agent (Phase 1.4)
+# Guardko VPS Agent (Phase 1.4 + 1.8 command polling)
 
 Linux headless daemon in Go (stdlib only, single static binary). It connects
 **outbound only** to the Cloud Brain — no inbound listener, no shell, no raw
@@ -68,6 +68,18 @@ Hardcoded allowlist (code change + review to extend, no config widening):
   retried next check, so the Bearer <redacted> cannot be forwarded to
   another endpoint or downgraded to http.
 
+## Command polling (Phase 1.8)
+
+Alongside the metrics/alert loop, the daemon polls
+`GET /v1/vps/commands/poll?agent_id=<GUARDKO_AGENT_ID>` every
+`GUARDKO_POLL_INTERVAL` (default 5s, backoff to 60s on failure) and
+posts each outcome to `/v1/vps/commands/:id/result`. Only the 3 locked
+VPS tools execute; unknown tools, extra params, non-allowlisted
+services, and unsigned/expired/replayed restart approvals are rejected
+as `ok:false` results with nothing executed. Command IDs are deduped
+in-process so a re-offered command re-posts its cached result instead
+of executing twice.
+
 ## Configuration (environment)
 
 | Variable | Required | Default | Meaning |
@@ -76,6 +88,9 @@ Hardcoded allowlist (code change + review to extend, no config widening):
 | `BRAIN_API_TOKEN` | yes | — | Bearer token for `/v1/events/ingest` (min 16 chars) |
 | `KELLA_APPROVAL_SECRET` | yes | — | Same HMAC secret as Brain (min 16; use 32-byte random) |
 | `GUARDKO_SOURCE` | no | `vps-agent` | Event `source` name |
+| `VPS_AGENT_TOKEN` | no | _(Brain token)_ | Dedicated poll/result bearer (must match Brain; scoped to `/v1/vps/commands/*`) |
+| `GUARDKO_AGENT_ID` | no | `vps-agent` | Agent id sent to Brain poll/result |
+| `GUARDKO_POLL_INTERVAL` | no | `5s` | Command poll interval (1s-60s, exponential backoff on failure) |
 | `GUARDKO_WATCH_SERVICES` | no | _(none)_ | Comma list, allowlist subset, e.g. `nginx,mysql` |
 | `GUARDKO_CHECK_INTERVAL` | no | `60s` | Metrics/alert interval (min `5s`) |
 | `GUARDKO_ALERT_COOLDOWN` | no | `15m` | Per-alert re-send cooldown (must be > 0) |
@@ -128,3 +143,6 @@ guardko-vps-agent --version
 - Watched services default to none: set `GUARDKO_WATCH_SERVICES` to the
   units actually installed, or uninstalled units would alert as down.
 - Metrics are point-in-time; no local history/retention on the VPS.
+
+
+> Timed-out VPS restart: a claimed command may still report its result within the 60s grace window after expiry. Check the catch-up brief/audit before re-confirming, or the service may be restarted twice.

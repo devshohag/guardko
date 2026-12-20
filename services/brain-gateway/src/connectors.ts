@@ -1,15 +1,17 @@
 /**
  * V1 product connectors (ROADMAP Phase 1.5): adapter HTTP clients for the
  * 9 product tools (Kella / WP Manage Panel / Email Monitor) plus a VPS
- * dispatch stub. This registry is only ever invoked as the executor inside
+ * command bus. This registry is only ever invoked as the executor inside
  * KellaGate.execute(), so every tool routes through the Policy Gate before
  * any external API call (DENY / NEEDS_APPROVAL never reach fetch).
  *
  * Real product API shapes are not known yet, so endpoint paths below are a
  * documented adapter contract (see README "Product connectors") to adjust
  * when the real APIs land. Mock mode (GUARDKO_MOCK_CONNECTORS=1, or a
- * connector with no config) returns deterministic fixtures labelled
- * mock:true and works fully offline.
+ * connector with no config while the flag is unset) returns deterministic
+ * fixtures labelled mock:true and works fully offline. Explicit
+ * GUARDKO_MOCK_CONNECTORS=0 is production mode: an unconfigured connector
+ * fails closed with CONNECTOR_NOT_CONFIGURED, never mock data.
  */
 import { randomUUID } from "node:crypto";
 import { getTool, type ActionContract, type ToolSource } from "@guardko/contracts";
@@ -22,6 +24,12 @@ export {
   validateConnectorBaseUrl,
 } from "./connectorUrl.js";
 import type { ToolExecutor } from "./kellaGate.js";
+import {
+  isVpsCommandBus, RESTART_TOOL_ID,
+  type VpsCommandQueue, type VpsQueuedCommand,
+} from "./vpsCommands.js";
+
+export type { VpsCommandQueue, VpsQueuedCommand } from "./vpsCommands.js";
 
 export interface ConnectorResult {
   readonly ok: boolean;
@@ -43,23 +51,18 @@ export interface ProductConnectorConfig {
   readonly token: string;
 }
 
-/** Queued VPS command for the outbound-only daemon to poll (future phase). */
-export interface VpsQueuedCommand {
-  readonly command_id: string;
-  readonly tool_id: string;
-  readonly params: Readonly<Record<string, unknown>>;
-  readonly queued_at: string;
-}
-export interface VpsCommandQueue {
-  enqueue(command: VpsQueuedCommand): void | Promise<void>;
-}
-
 export interface ConnectorRegistryOptions {
   readonly kella?: ProductConnectorConfig;
   readonly wp?: ProductConnectorConfig;
   readonly mailmon?: ProductConnectorConfig;
   /** Force mock fixtures for every product connector. */
   readonly mockAll?: boolean;
+  /**
+   * Production mode (GUARDKO_MOCK_CONNECTORS=0): unconfigured product
+   * connectors return CONNECTOR_NOT_CONFIGURED instead of mock fixtures.
+   * Unset flag keeps the labelled-mock dev fallback.
+   */
+  readonly failClosedUnconfigured?: boolean;
   /**
    * Fail construction when any product connector is unconfigured (would
    * run labelled mock) or mockAll is set. Production guard against a
@@ -78,6 +81,9 @@ export interface ConnectorRegistryOptions {
   readonly now?: () => Date;
   /** Without a queue, vps.* returns structured vps_daemon_not_connected. */
   readonly vpsQueue?: VpsCommandQueue;
+  /** How long a vps.* caller waits for the daemon result (default 20s;
+   *  restart waits up to 50s, inside the 60s approval-token window). */
+  readonly vpsWaitMs?: number;
 }
 
 type ProductSource = "kella" | "wp" | "mailmon";
@@ -153,22 +159,34 @@ export function mockFixture(action: ActionContract): Record<string, unknown> {
 export class ConnectorRegistry {
   readonly #clients: Partial<Record<ProductSource, ConnectorHttpClient>>;
   readonly #mockAll: boolean;
+  readonly #failClosedUnconfigured: boolean;
   readonly #newIdempotencyKey: () => string;
   readonly #now: () => Date;
   readonly #vpsQueue: VpsCommandQueue | undefined;
+  readonly #vpsWaitMs: number;
 
   constructor(options: ConnectorRegistryOptions = {}) {
     this.#mockAll = options.mockAll ?? false;
+    this.#failClosedUnconfigured = options.failClosedUnconfigured ?? false;
+    if (this.#mockAll && this.#failClosedUnconfigured) {
+      throw new Error(
+        "mockAll conflicts with failClosedUnconfigured " +
+          "(GUARDKO_MOCK_CONNECTORS cannot be both 1 and 0)");
+    }
     this.#newIdempotencyKey = options.newIdempotencyKey ?? (() => randomUUID());
     this.#now = options.now ?? (() => new Date());
     this.#vpsQueue = options.vpsQueue;
+    this.#vpsWaitMs = options.vpsWaitMs ?? 20_000;
+    if (!Number.isFinite(this.#vpsWaitMs) || this.#vpsWaitMs < 1 || this.#vpsWaitMs > 55_000) {
+      throw new Error("vpsWaitMs must be finite within 1..55000");
+    }
     this.#clients = {};
     const configs: Record<ProductSource, ProductConnectorConfig | undefined> = {
       kella: options.kella, wp: options.wp, mailmon: options.mailmon,
     };
     for (const source of Object.keys(configs) as ProductSource[]) {
       const config = configs[source];
-      if (!config) continue; // unconfigured -> labelled mock for that source
+      if (!config) continue; // unconfigured -> mock (dev) or fail-closed (=0)
       if (!config.token || config.token.length < 16 || /\s/.test(config.token)) {
         throw new Error(
           `${source} connector token must be at least 16 characters without whitespace`);
@@ -207,12 +225,14 @@ export class ConnectorRegistry {
   /** Per-source mode, never includes URLs with credentials or tokens. */
   describe(): Record<string, string> {
     const mode = (source: ProductSource): string =>
-      this.#mockAll || !this.#clients[source] ? "mock" : "live";
+      this.#clients[source] && !this.#mockAll ? "live"
+        : this.#mockAll ? "mock"
+        : this.#failClosedUnconfigured ? "not_configured" : "mock";
     return {
       kella: mode("kella"),
       wp: mode("wp"),
       mailmon: mode("mailmon"),
-      vps: this.#mockAll ? "mock" : this.#vpsQueue ? "queued" : "not_connected",
+      vps: this.#mockAll ? "mock" : this.#vpsQueue ? "polling" : "not_connected",
     };
   }
 
@@ -228,7 +248,21 @@ export class ConnectorRegistry {
     if (tool.source === "vps") return this.#executeVps(action);
     const source = tool.source as ProductSource;
     const client = this.#clients[source];
-    if (this.#mockAll || !client) {
+    if (this.#mockAll) {
+      return {
+        ok: true, tool_id: action.tool_id, source, mock: true,
+        data: mockFixture(action),
+      };
+    }
+    if (!client) {
+      if (this.#failClosedUnconfigured) {
+        return this.#error(action, source, false, "CONNECTOR_NOT_CONFIGURED",
+          `${source} connector is not configured and mock connectors are ` +
+            `disabled (GUARDKO_MOCK_CONNECTORS=0): set its *_API_URL/` +
+            `*_API_TOKEN env pair, or set GUARDKO_MOCK_CONNECTORS=1 for ` +
+            `labelled offline fixtures`,
+          null, false);
+      }
       return {
         ok: true, tool_id: action.tool_id, source, mock: true,
         data: mockFixture(action),
@@ -270,25 +304,71 @@ export class ConnectorRegistry {
       };
     }
     if (!this.#vpsQueue) {
-      // Daemon is outbound-only (spec section 1): brain cannot call into it.
-      // Until a daemon poll/queue transport exists, fail structured — never
-      // pretend the action ran. Note a CONFIRMED restart approval is already
-      // consumed by the gate at this point; re-approve once connected.
+      // No command bus wired: fail structured, never fake success.
       return this.#error(action, "vps", false, "vps_daemon_not_connected",
-        "VPS daemon dispatch is not connected yet (outbound-only daemon; " +
-          "queued-command transport is a later phase)",
+        "VPS daemon command bus is not wired (outbound-only daemon polls " +
+          "the Brain; production server wiring provides the bus)",
         null, false);
     }
-    const command: VpsQueuedCommand = {
-      command_id: this.#newIdempotencyKey(),
-      tool_id: action.tool_id,
-      params: { ...action.params },
-      queued_at: this.#now().toISOString(),
-    };
-    await this.#vpsQueue.enqueue(command);
+    if (!isVpsCommandBus(this.#vpsQueue)) {
+      // Legacy enqueue-only transport: queued, result unknown.
+      const now = this.#now();
+      const command: VpsQueuedCommand = {
+        command_id: this.#newIdempotencyKey(),
+        tool_id: action.tool_id,
+        params: { ...action.params },
+        queued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 60_000).toISOString(),
+      };
+      await this.#vpsQueue.enqueue(command);
+      return {
+        ok: true, tool_id: action.tool_id, source: "vps", mock: false,
+        data: { queued: true, command_id: command.command_id, queued_at: command.queued_at },
+      };
+    }
+    // Real bus: queue + wait for the daemon to poll, execute, and post
+    // the result back. The signed approval token travels ONLY inside a
+    // restart command so the daemon can verify it before restarting;
+    // the gate has already verified + consumed it here.
+    const isRestart = action.tool_id === RESTART_TOOL_ID;
+    const outcome = await this.#vpsQueue.enqueueAndWait(
+      {
+        tool_id: action.tool_id,
+        params: action.params,
+        ...(isRestart && action.approval_token
+          ? { approval_token: action.approval_token } : {}),
+      },
+      isRestart && this.#vpsWaitMs === 20_000 ? 50_000 : this.#vpsWaitMs,
+    );
+    if (outcome.kind === "queue_full") {
+      return this.#error(action, "vps", false, "vps_queue_full",
+        "VPS command queue is full; daemon may be offline", null, true);
+    }
+    if (outcome.kind === "waiter_limit") {
+      return this.#error(action, "vps", false, "vps_waiter_limit",
+        "too many callers already waiting on VPS commands; retry shortly", null, true);
+    }
+    if (outcome.kind === "timeout") {
+      return this.#error(action, "vps", false, "vps_daemon_timeout",
+        `VPS daemon did not return a result in time (command ${outcome.command.command_id}); ` +
+          "it may be offline — the command expires within 60s; before " +
+          "re-confirming a restart, check the catch-up brief/audit: a " +
+          "claimed command may still report its result in the grace " +
+          "window, and re-confirming could restart twice",
+        null, true);
+    }
+    const { result, command } = outcome;
+    if (!result.ok) {
+      return this.#error(action, "vps", false, "vps_command_failed",
+        result.error ?? "VPS daemon reported failure", null, false);
+    }
     return {
       ok: true, tool_id: action.tool_id, source: "vps", mock: false,
-      data: { queued: true, command_id: command.command_id, queued_at: command.queued_at },
+      data: {
+        command_id: command.command_id,
+        completed_at: result.completed_at,
+        output: result.output ?? null,
+      },
     };
   }
 
@@ -318,11 +398,14 @@ function firstEnv(env: NodeJS.ProcessEnv, keys: string[]): string {
 }
 
 /**
- * Build a registry from env. Missing config per connector -> labelled mock;
- * partial config (URL without token or vice versa) fails fast, as does a
- * non-https non-loopback URL. GUARDKO_MOCK_CONNECTORS=1 forces mock.
- * GUARDKO_REQUIRE_LIVE_CONNECTORS=1 fails startup when any connector is
- * unconfigured (would mock) or mock mode is on.
+ * Build a registry from env. Missing config per connector -> labelled mock
+ * while GUARDKO_MOCK_CONNECTORS is unset; partial config (URL without
+ * token or vice versa) fails fast, as does a non-https non-loopback URL.
+ * GUARDKO_MOCK_CONNECTORS=1 forces mock; =0 is production mode and an
+ * unconfigured connector fails closed at call time with
+ * CONNECTOR_NOT_CONFIGURED (never mock:true).
+ * GUARDKO_REQUIRE_LIVE_CONNECTORS=1 is stricter: startup fails when any
+ * connector is unconfigured or mock mode is on.
  */
 export function connectorRegistryFromEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -332,6 +415,10 @@ export function connectorRegistryFromEnv(
     { ...overrides };
   const mockFlag = strictEnvFlag(env, "GUARDKO_MOCK_CONNECTORS");
   if (mockFlag !== undefined && options.mockAll === undefined) options.mockAll = mockFlag;
+  if (mockFlag === false && options.failClosedUnconfigured === undefined &&
+      options.mockAll !== true) {
+    options.failClosedUnconfigured = true;
+  }
   const requireLive = strictEnvFlag(env, "GUARDKO_REQUIRE_LIVE_CONNECTORS");
   if (requireLive !== undefined && options.requireLiveConnectors === undefined) {
     options.requireLiveConnectors = requireLive;

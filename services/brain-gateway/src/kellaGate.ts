@@ -1,32 +1,19 @@
 /**
- * Kella Policy Gate (GUARDKO_SPEC.md section 4, ROADMAP Phase 1.2).
+ * Kella Policy Gate (GUARDKO_SPEC.md section 4, Phase 1.2; async audit
+ * sinks Phase 1.8 Task 4).
  *
- * Every action passes through here before execution:
- * - SILENT    read-only: executes immediately.
- * - LOGGED    safe reversible write: executes, audit-logged (fail-closed:
- *             if the audit append fails, the action does NOT execute).
- * - CONFIRMED high impact: executes only after consuming a valid,
- *             unexpired, single-use approval_token bound to this exact
- *             tool + params. Without a token: NEEDS_APPROVAL, no execution.
- * - BLOCKED   unknown tool, risk-tier downgrade/mismatch, invalid contract,
- *             or dangerous/injection param patterns: hard DENY, no execution.
- *
- * The executor callback is the only way to run a tool through the gate and
- * it is invoked only on ALLOW, after the audit entry is durable and (for
- * CONFIRMED) the token nonce is consumed — so a CONFIRMED tool cannot
- * execute without consuming a token, and a replay cannot execute twice.
- *
- * Audit failure policy: LOGGED/CONFIRMED fail closed (no execution, token
- * not consumed); DENY stays DENY; SILENT may run but the failure is
- * surfaced in the result, never silently swallowed. Approval-token
- * issuance is audited (APPROVAL_ISSUED, never the token itself) and also
- * fails closed: if the issuance audit append fails, no token is issued.
- *
- * Robustness: input is snapshotted exactly once (getters/proxies cannot
- * change values between checks), params hashing is total (non-string
- * params hash to null), and every error/reason string is redacted before
- * it reaches the audit log or a result. The gate never throws on garbage
- * input — malformed actions are DENY + audit entry.
+ * SILENT executes immediately; LOGGED executes audit-logged; CONFIRMED
+ * executes only after consuming a valid single-use approval_token bound
+ * to tool + params; unknown tool / downgrade / invalid contract /
+ * dangerous params are hard DENY. The executor runs only on ALLOW,
+ * after the audit append resolves (async sinks like Supabase are
+ * awaited) and the token nonce is consumed synchronously, so a replay
+ * cannot execute twice. Audit failure: LOGGED/CONFIRMED and token
+ * issuance fail closed (token not consumed/issued); DENY stays DENY;
+ * SILENT may run with the failure surfaced, never swallowed. Input is
+ * snapshotted once (getters cannot change values between checks),
+ * params hashing is total, errors are redacted, and the gate never
+ * throws on garbage input.
  */
 import {
   getTool,
@@ -100,49 +87,90 @@ export class KellaGate {
     this.#auditLog = options.auditLog;
   }
 
-  /**
-   * Issue an approval token after a real human confirmation (Phase 1.3/1.6
-   * wire the Confirm card to this). Only CONFIRMED tools with a valid
-   * contract and sanitized params can be issued a token. Issuance is
-   * audit-logged before the token exists; audit failure fails closed.
-   */
+  /** Issue a token after human confirmation; audited first, fail-closed. */
   requestApproval(input: unknown): ApprovalRequestResult {
+    const prepared = this.#prepareApproval(input);
+    if (!prepared.ok) return prepared.result;
+    const { tool, action, issuedAtMs, expiresAt } = prepared;
+    let appended: void | Promise<void>;
+    try {
+      appended = this.#auditLog.append(this.#approvalEntry(tool, expiresAt, action.params));
+    } catch (error) {
+      return this.#approvalAuditFailed(error);
+    }
+    if (appended instanceof Promise) {
+      // Async audit sink (Supabase): issuance must wait for durability,
+      // so the sync path fails closed instead of issuing unaudited.
+      appended.catch(() => undefined);
+      return { ok: false, reason: "audit sink is async; use requestApprovalAsync (fail-closed)" };
+    }
+    return this.#issueApproval(tool, action, issuedAtMs);
+  }
+
+  /** requestApproval for async audit sinks; same fail-closed contract. */
+  async requestApprovalAsync(input: unknown): Promise<ApprovalRequestResult> {
+    const prepared = this.#prepareApproval(input);
+    if (!prepared.ok) return prepared.result;
+    const { tool, action, issuedAtMs, expiresAt } = prepared;
+    try {
+      await this.#auditLog.append(this.#approvalEntry(tool, expiresAt, action.params));
+    } catch (error) {
+      return this.#approvalAuditFailed(error);
+    }
+    return this.#issueApproval(tool, action, issuedAtMs);
+  }
+
+  #prepareApproval(input: unknown):
+    | { ok: false; result: ApprovalRequestResult }
+    | { ok: true; tool: ToolDefinition; action: ActionContract;
+        issuedAtMs: number; expiresAt: string } {
     const snapshot = this.#snapshot(input);
     if (snapshot.unreadable) {
-      return { ok: false, reason: "blocked: unreadable action input" };
+      return { ok: false, result: { ok: false, reason: "blocked: unreadable action input" } };
     }
     const prepared = this.#prepare(snapshot, { allowMissingToken: true });
     if (!prepared.ok) {
-      return { ok: false, reason: this.#redact(prepared.reason, snapshot.token) };
+      return { ok: false, result: { ok: false, reason: this.#redact(prepared.reason, snapshot.token) } };
     }
     const { action, tool } = prepared;
     if (tool.risk !== "CONFIRMED") {
-      return { ok: false, reason: `${tool.id} is ${tool.risk}; approval tokens are only for CONFIRMED tools` };
+      return { ok: false, result: { ok: false, reason: `${tool.id} is ${tool.risk}; approval tokens are only for CONFIRMED tools` } };
     }
-    // Single timestamp for the audit entry and the token itself, so the
-    // audited expires_at can never diverge from the token's exp.
+    // Single timestamp for audit entry and token: audited expires_at can
+    // never diverge from the token's exp.
     const issuedAtMs = this.#now();
     const expiresAt = new Date(issuedAtMs + this.#tokens.ttlMs).toISOString();
-    const auditError = this.#audit(
-      tool,
-      "APPROVAL_ISSUED",
-      `approval token issued; expires_at=${expiresAt}`,
-      action.params,
-    );
-    if (auditError) {
-      return {
-        ok: false,
-        reason: `audit log write failed; approval token not issued (fail-closed): ${auditError}`,
-      };
-    }
+    return { ok: true, tool, action, issuedAtMs, expiresAt };
+  }
+
+  #approvalEntry(
+    tool: ToolDefinition, expiresAt: string,
+    params: Readonly<Record<string, unknown>>,
+  ): AuditEntry {
+    return {
+      ts: this.#timestamp(), tool_id: tool.id, risk_tier: tool.risk,
+      decision: "APPROVAL_ISSUED",
+      reason: `approval token issued; expires_at=${expiresAt}`,
+      params_hash: hashParams(params), param_keys: Object.keys(params).sort(),
+    };
+  }
+
+  #approvalAuditFailed(error: unknown): ApprovalRequestResult {
+    return {
+      ok: false,
+      reason: "audit log write failed; approval token not issued (fail-closed): " +
+        this.#redact(safeErrorMessage(error)),
+    };
+  }
+
+  #issueApproval(
+    tool: ToolDefinition, action: ActionContract, issuedAtMs: number,
+  ): ApprovalRequestResult {
     const issued = this.#tokens.issue(tool.id, action.params, issuedAtMs);
     return { ok: true, reason: "approval token issued", ...issued };
   }
 
-  /**
-   * Evaluate an action and, only on ALLOW, run the executor.
-   * The executor never runs on DENY or NEEDS_APPROVAL.
-   */
+  /** Evaluate; executor runs only on ALLOW. */
   async execute<T>(input: unknown, executor: ToolExecutor<T>): Promise<GateResult<T>> {
     const snapshot = this.#snapshot(input);
     if (snapshot.unreadable) {
@@ -157,7 +185,7 @@ export class KellaGate {
 
     if (tool.risk === "CONFIRMED" && !snapshot.hasToken) {
       const reason = `${tool.id} is CONFIRMED and requires human approval`;
-      const auditError = this.#audit(tool, "NEEDS_APPROVAL", reason, action.params);
+      const auditError = await this.#audit(tool, "NEEDS_APPROVAL", reason, action.params);
       return {
         decision: "NEEDS_APPROVAL",
         reason,
@@ -174,12 +202,18 @@ export class KellaGate {
         return this.#deny(tool.id, tool.risk, verified.reason, snapshot, action.params);
       }
       verifiedPayload = verified.payload;
+      // Reserve the nonce synchronously BEFORE the async audit await:
+      // a concurrent replay is denied here and never writes a second
+      // ALLOW audit entry while the first audit is still in flight.
+      if (!this.#tokens.reserve(verifiedPayload)) {
+        return this.#deny(tool.id, tool.risk, "approval_token already used (replay denied)", snapshot, action.params);
+      }
     }
 
-    // Audit BEFORE execution. LOGGED/CONFIRMED fail closed on audit error;
-    // the token is not consumed yet, so the human can retry after fixing it.
-    const auditError = this.#audit(tool, "ALLOW", `${tool.risk} action allowed`, action.params);
+    // Audit BEFORE execution; LOGGED/CONFIRMED fail closed, token intact.
+    const auditError = await this.#audit(tool, "ALLOW", `${tool.risk} action allowed`, action.params);
     if (auditError && tool.risk !== "SILENT") {
+      if (verifiedPayload) this.#tokens.release(verifiedPayload);
       return {
         decision: "DENY",
         reason: `audit log write failed; ${tool.risk} action not executed (fail-closed)`,
@@ -189,10 +223,9 @@ export class KellaGate {
       };
     }
 
-    // Consume synchronously before any await: a concurrent replay of the
-    // same token now hits the consumed-nonce store and is denied.
+    // Consume before executor await: concurrent replay is denied.
     if (verifiedPayload && !this.#tokens.consume(verifiedPayload)) {
-      return this.#deny(tool.id, tool.risk, "approval_token already used (replay denied)", snapshot, action.params);
+      return this.#deny(tool.id, tool.risk, "approval_token already used or expired during audit (replay denied)", snapshot, action.params);
     }
 
     try {
@@ -207,7 +240,7 @@ export class KellaGate {
       };
     } catch (error) {
       const message = this.#redact(safeErrorMessage(error), action.approval_token);
-      const executionAuditError = this.#audit(
+      const executionAuditError = await this.#audit(
         tool, "ALLOW", `execution error: ${message}`, action.params);
       const surfacedAuditError = executionAuditError ?? auditError;
       return {
@@ -221,13 +254,7 @@ export class KellaGate {
     }
   }
 
-  /**
-   * Read every input field exactly once into a plain object, so getters
-   * or proxies cannot return different values to different checks (the
-   * classic string-then-undefined approval_token crash). Any throw while
-   * reading marks the input unreadable; the caller DENYs with an audit
-   * entry instead of propagating the exception.
-   */
+  /** Snapshot input once so getters cannot change values between checks. */
   #snapshot(input: unknown): InputSnapshot {
     const base: InputSnapshot = {
       candidate: input,
@@ -273,14 +300,7 @@ export class KellaGate {
     }
   }
 
-  /**
-   * Contract validation + sanitization on the snapshot. With
-   * allowMissingToken, a CONFIRMED action without a token is validated
-   * with a placeholder so every other error (unknown tool, downgrade,
-   * bad/dangerous params) still surfaces as DENY instead of
-   * NEEDS_APPROVAL. Validator exceptions on hostile shapes (e.g. a
-   * null-prototype tool_id) become a blocked result, never a throw.
-   */
+  /** Contract validation + sanitization on the snapshot. */
   #prepare(
     snapshot: InputSnapshot,
     options: { readonly allowMissingToken: boolean },
@@ -314,13 +334,13 @@ export class KellaGate {
     return { ok: true, action, tool };
   }
 
-  #deny<T>(
+  async #deny<T>(
     toolId: string | null,
     riskTier: string | null,
     reason: string,
     snapshot: InputSnapshot,
     paramsOverride?: Readonly<Record<string, unknown>>,
-  ): GateResult<T> {
+  ): Promise<GateResult<T>> {
     const params = paramsOverride ?? snapshot.paramsForHash;
     const safeReason = this.#redact(reason, snapshot.token);
     const entry: AuditEntry = {
@@ -335,7 +355,7 @@ export class KellaGate {
     };
     let auditError: string | undefined;
     try {
-      this.#auditLog.append(entry);
+      await this.#auditLog.append(entry);
     } catch (error) {
       auditError = this.#redact(safeErrorMessage(error), snapshot.token);
     }
@@ -349,14 +369,14 @@ export class KellaGate {
   }
 
   /** Returns a redacted error message on audit failure, undefined on success. */
-  #audit(
+  async #audit(
     tool: ToolDefinition,
     decision: GateDecisionKind,
     reason: string,
     params: Readonly<Record<string, unknown>>,
-  ): string | undefined {
+  ): Promise<string | undefined> {
     try {
-      this.#auditLog.append({
+      await this.#auditLog.append({
         ts: this.#timestamp(),
         tool_id: tool.id,
         risk_tier: tool.risk,

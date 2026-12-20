@@ -8,8 +8,13 @@ and confirm state never split across webviews.
 
 ## Features
 
-- **5-state Fox** (idle/listening/working/asking/alert) as inline SVG +
-  CSS, spec colors, status dot, bubble text, badge (pending + brief).
+- **5-state Fox** (idle/listening/working/asking/alert): transparent
+  192×192 WebP sprites in `src/assets/fox/` (PNG fallback there, then the
+  reference `src/assets/fox-*.png`), with an inline-SVG fallback if no
+  sprite loads. Status dot, bubble text, badge (pending + brief).
+  **IDLE is 100% static** (no infinite animation, so DWM/GPU can sleep);
+  subtle animation runs only on active states. **Low Power (Static)**
+  setting and `prefers-reduced-motion` disable all animation.
 - **Live Brain sync**: SSE via `fetch` ReadableStream on `/v1/stream`
   (Bearer header — browser WebSocket cannot set headers), reconnect
   backoff, `/v1/character/state` polling fallback every 30s.
@@ -22,11 +27,14 @@ and confirm state never split across webviews.
   mic button) into a chat bubble; speech synthesis for replies.
   Voice language setting: Auto / Bangla (bn-BD) / English (en-US); interim speech appends after typed text, finals submit once. **Silent Mode** toggle disables TTS + sounds. WebView2 speech support
   varies by Windows version — typed input always works.
-- **Double-Esc emergency stop**: global Escape shortcut, two presses
-  within 450ms cancel in-flight work (abort stream/approve/chat fetches, stop mic/TTS,
-  mood → idle), then cleanly reconnect. If Confirm was already sent, the UI says Brain may have executed it and re-checks state — it never claims a sent approval was cancelled. Trade-off: bare Escape is
-  registered system-wide, so single Esc presses are swallowed while
-  Guardko runs. Tray menu also has Emergency Stop / Silent / Quit.
+- **Emergency stop**: **Ctrl+Alt+Esc** globally (Ctrl+Shift+Esc is Task
+  Manager), or **double-Esc inside the Guardko window** (two presses
+  within 450ms). Bare Escape is never registered system-wide, so Esc in
+  other Windows apps is untouched. Stop cancels in-flight work (abort
+  stream/approve/chat fetches, stop mic/TTS, mood → idle), then cleanly
+  reconnects. If Confirm was already sent, the UI says Brain may have
+  executed it and re-checks state — it never claims a sent approval was
+  cancelled. Tray menu also has Emergency Stop / Silent / Quit.
 - **Settings**: Brain URL (https, http loopback only, no query/fragment; validated in JS and Rust on load and save — invalid settings open Settings and do not connect) + token (≥16
   chars), stored in the app-data `settings.json` under the per-user
   Windows profile. Not OS-keyring backed yet — anyone with access to
@@ -58,4 +66,8 @@ wired into the root `npm test`. The Rust/Tauri side was authored on
 Linux without a Windows toolchain — first real compile is the CI
 workflow above or a local Windows `npm run build`.
 
-Fox avatar assets: `src/assets/fox-*.png` are stored base64 in git; run `src/assets/decode-assets.ps1` (Windows) or `decode-assets.sh` before building/running if the PNGs are missing. CI workflow decodes them automatically.
+Fox avatar assets are stored base64 in git; run
+`src/assets/decode-assets.ps1` (Windows) or `decode-assets.sh` before
+building/running if sprites are missing. Tauri icons likewise:
+`node scripts/check-icons.mjs --decode` decodes and validates the real
+`src-tauri/icons/icon.png` / `icon.ico`. CI decodes both automatically.
