@@ -1,0 +1,405 @@
+// Guardko Corner Companion frontend. All server text via textContent only.
+import { resolveMood, normalizeCharacterState, MOOD_META } from "./logic/stateMachine.mjs";
+import { DoubleEscDetector } from "./logic/doubleEsc.mjs";
+import { secondsLeft, fractionLeft } from "./logic/countdown.mjs";
+import { backoffDelay } from "./logic/backoff.mjs";
+import { ChatStore } from "./logic/chatStore.mjs";
+import { SseParser } from "./logic/sseParser.mjs";
+import { redact, validateBrainUrl } from "./logic/redact.mjs";
+import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
+import { VoiceSession, normalizeVoiceLang, resolveVoiceLang } from "./logic/voice.mjs";
+import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
+import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
+const $ = (id) => document.getElementById(id);
+const tauri = window.__TAURI__ ?? null;
+const invoke = tauri?.core?.invoke ?? null;
+const state = {
+  settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, voiceLang: "auto" },
+  settingsValid: false, approvingId: null,
+  character: normalizeCharacterState(null),
+  chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
+  listening: false, working: false, connected: false,
+  generation: 0, // stream-loop generation, bumped by stop/settings save
+  abort: null, recognition: null, dismissed: new Set(),
+  ops: new OperationTracker(), // per-op abort for approve/chat/ack
+};
+const escDetector = new DoubleEscDetector();
+const brain = createBrainClient({
+  getSettings: () => state.settings,
+  isSettingsValid: () => state.settingsValid,
+});
+async function loadSettings() {
+  try {
+    if (invoke) Object.assign(state.settings, await invoke("get_settings"));
+    else Object.assign(state.settings, JSON.parse(localStorage.getItem("guardko-settings") ?? "{}"));
+  } catch { /* defaults */ }
+  state.settings.voiceLang = normalizeVoiceLang(state.settings.voiceLang);
+  $("brain-url").value = state.settings.brainUrl;
+  $("brain-token").value = state.settings.brainToken;
+  $("silent").checked = !!state.settings.silent;
+  $("voice-lang").value = state.settings.voiceLang;
+  // Validate what was loaded before connecting anywhere: a tampered or
+  // stale settings file must not send the token to a bad URL.
+  const check = state.settings.settingsError
+    ? { ok: false, error: state.settings.settingsError }
+    : validateBrainUrl(state.settings.brainUrl);
+  if (!check.ok) { $("settings-error").textContent = `${check.error}. Fix the Brain URL to connect.`; return; }
+  state.settings.brainUrl = check.url; $("brain-url").value = check.url;
+  if (String(state.settings.brainToken ?? "").trim().length < 16) {
+    $("settings-error").textContent = "Set your Brain token (at least 16 characters) to connect."; return;
+  }
+  state.settingsValid = true;
+}
+async function saveSettings() {
+  if (invoke) await invoke("save_settings", { settings: state.settings });
+  else localStorage.setItem("guardko-settings", JSON.stringify(state.settings));
+}
+function render() {
+  const pending = state.character.pending_approvals.filter((p) => !state.dismissed.has(p.id));
+  const mood = resolveMood({
+    serverMood: state.character.mood, pendingCount: pending.length,
+    listening: state.listening, working: state.working,
+  });
+  $("app").dataset.mood = mood;
+  $("mood-label").textContent = MOOD_META[mood].label;
+  $("status-dot").setAttribute("fill", state.connected ? MOOD_META[mood].dot : "#EF4444");
+  $("shield-mark").textContent = mood === "asking" ? "?" : mood === "alert" ? "!" : "";
+  const badgeCount = pending.length + state.character.offline_brief.length;
+  $("badge").hidden = badgeCount === 0;
+  $("badge").textContent = String(badgeCount);
+  const bubble = $("bubble");
+  bubble.hidden = !$("drawer").hidden || !state.character.bubble_text;
+  bubble.textContent = state.character.bubble_text;
+  $("conn-dot").className = state.connected ? "on" : "";
+  renderBrief(); renderConfirm(pending[0] ?? null); renderChat();
+}
+function renderBrief() {
+  const brief = state.character.offline_brief;
+  const el = $("brief");
+  el.hidden = brief.length === 0;
+  el.textContent = "";
+  if (!brief.length) return;
+  const latest = brief[brief.length - 1];
+  el.append(document.createTextNode(`⚠ ${brief.length} offline update(s). Latest: ${latest.summary}`));
+  const ack = document.createElement("button");
+  ack.textContent = "Ack";
+  ack.onclick = async () => {
+    const op = state.ops.begin("ack");
+    try { await brainFetch("/v1/character/ack", { method: "POST", body: {}, signal: op.signal }); }
+    catch (err) { if (!isAbortError(err)) showError(err); }
+    finally { op.done(); }
+    refreshState();
+  };
+  el.append(ack);
+}
+let confirmTimer = null;
+let confirmRenderedId = null;
+let confirmRefs = null;
+function renderConfirm(pending) {
+  const el = $("confirm");
+  if (!pending) {
+    clearInterval(confirmTimer);
+    confirmRenderedId = null; confirmRefs = null;
+    el.hidden = true; el.textContent = "";
+    return;
+  }
+  // Same pending already on screen: update in place, never rebuild the
+  // DOM under the user's cursor / an in-flight Confirm click.
+  if (confirmRenderedId === pending.id && confirmRefs) {
+    refreshConfirmRefs(confirmRefs, pending); // expiry may have moved
+    confirmRefs.title.textContent = `Confirm: ${pending.summary}`;
+    updateConfirmButtons();
+    return;
+  }
+  clearInterval(confirmTimer);
+  confirmRenderedId = pending.id;
+  el.hidden = false;
+  el.textContent = "";
+  const title = document.createElement("div");
+  title.textContent = `Confirm: ${pending.summary}`;
+  const bar = document.createElement("div"); bar.className = "bar";
+  const fill = document.createElement("div"); bar.append(fill);
+  const label = document.createElement("span");
+  const approve = document.createElement("button");
+  approve.className = "approve"; approve.textContent = "Confirm";
+  approve.onclick = () => approvePending(pending.id);
+  const dismiss = document.createElement("button");
+  dismiss.className = "dismiss"; dismiss.textContent = "Dismiss";
+  dismiss.onclick = () => { // local dismiss only; no server cancel endpoint yet
+    if (state.approvingId) return; // any approval in flight locks all cards
+    state.dismissed.add(pending.id); render();
+    setStatus("Dismissed locally. It expires on Brain within 60s.");
+  };
+  el.append(title, bar, approve, dismiss, label);
+  confirmRefs = { title, fill, label, approve, dismiss, expiresAt: pending.expires_at };
+  const tick = () => {
+    if (confirmRenderedId !== pending.id || !confirmRefs) return;
+    const left = secondsLeft(confirmRefs.expiresAt, Date.now());
+    confirmRefs.label.textContent = ` ${left}s`;
+    confirmRefs.fill.style.width = `${Math.round(fractionLeft(confirmRefs.expiresAt, Date.now()) * 100)}%`;
+    updateConfirmButtons();
+    if (left <= 0 && state.approvingId !== pending.id) { clearInterval(confirmTimer); refreshState(); }
+  };
+  tick(); confirmTimer = setInterval(tick, 250);
+  if ($("drawer").hidden) openDrawer(); // a Confirm Card must be seen
+}
+function updateConfirmButtons() {
+  if (!confirmRefs) return;
+  const s = confirmButtonState({
+    approvingId: state.approvingId, pendingId: confirmRenderedId,
+    expiresAt: confirmRefs.expiresAt, now: Date.now(),
+  });
+  confirmRefs.approve.disabled = s.approveDisabled;
+  confirmRefs.dismiss.disabled = s.dismissDisabled;
+  confirmRefs.approve.textContent = s.approveLabel;
+}
+function renderChat() {
+  const el = $("chat");
+  el.textContent = "";
+  for (const m of state.chat.list()) {
+    const div = document.createElement("div");
+    div.className = `msg ${m.role}`;
+    div.textContent = m.text;
+    el.append(div);
+  }
+  el.scrollTop = el.scrollHeight;
+}
+function setStatus(text) { $("status-line").textContent = redact(text, state.settings.brainToken); }
+function showError(err) { setStatus(err?.message ?? String(err)); }
+// Throws SETTINGS_INVALID before sending anything when settings are
+// invalid; redirect:"error" so the token is never forwarded on a 3xx.
+function brainFetch(path, opts) { return brain.fetchJson(path, opts); }
+async function refreshState() {
+  if (!state.settingsValid) { render(); return; }
+  try {
+    state.character = normalizeCharacterState(await brainFetch("/v1/character/state"));
+    state.connected = true;
+  } catch { state.connected = false; }
+  render();
+}
+async function loadChat() {
+  if (!state.settingsValid) { render(); return; }
+  try {
+    const { messages } = await brainFetch("/v1/chat?limit=200");
+    state.chat.merge(messages, { overwrite: true });
+    localStorage.setItem("guardko-chat", JSON.stringify(state.chat));
+  } catch { /* keep local bubbles */ }
+  render();
+}
+async function streamLoop(gen) {
+  if (!state.settingsValid) return; // never connect with invalid settings
+  let attempt = 0;
+  while (gen === state.generation && state.settingsValid) {
+    try {
+      const ctrl = new AbortController();
+      state.abort = ctrl;
+      const res = await brain.fetchStream(ctrl.signal);
+      if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`);
+      state.connected = true; attempt = 0; render();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = new SseParser();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || gen !== state.generation) break;
+        for (const ev of parser.feed(decoder.decode(value, { stream: true }))) onStreamEvent(ev);
+      }
+    } catch (err) {
+      if (gen !== state.generation) return;
+      state.connected = false; render();
+      setStatus(`Brain disconnected, retrying… (${redact(err.message, state.settings.brainToken)})`);
+    }
+    if (gen !== state.generation) return;
+    await refreshState(); // polling fallback between reconnects
+    await sleep(backoffDelay(attempt++));
+  }
+}
+function onStreamEvent({ event, data }) {
+  if (event === "character") { state.character = normalizeCharacterState(data); render(); }
+  else if (event === "chat") { state.chat.merge([data?.user, data?.reply], { overwrite: true }); persistChat(); render(); speak(data?.reply?.text); }
+  else if (event === "event" && data?.severity === "critical") { refreshState(); beep(880); }
+}
+function persistChat() { localStorage.setItem("guardko-chat", JSON.stringify(state.chat)); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function approvePending(id) {
+  if (state.approvingId) return; // in-flight guard: one Confirm at a time
+  try { assertSettingsValid(state.settingsValid); } catch (err) { showError(err); return; }
+  state.approvingId = id;
+  state.working = true; render();
+  const op = state.ops.begin("approve");
+  try {
+    await brainFetch(`/v1/approve/${encodeURIComponent(id)}`, { method: "POST", body: {}, signal: op.signal });
+    if (op.isCurrent()) setStatus("Approved and executed.");
+  } catch (err) {
+    if (isAbortError(err)) {
+      // The request was already sent before the stop; Brain may have
+      // executed it. Never claim it was cancelled — verify via state.
+      setStatus("Stop pressed after Confirm was sent — Brain may already have executed it. Checking…");
+    } else showError(err);
+  } finally {
+    op.done();
+    state.approvingId = null;
+    state.working = false;
+  }
+  await refreshState();
+}
+async function sendChat(text) {
+  try { assertSettingsValid(state.settingsValid); }
+  catch (err) { showError(err); $("settings").hidden = false; openDrawer(); return; }
+  const op = state.ops.begin("chat");
+  state.working = true; render();
+  try {
+    const data = await brainFetch("/v1/chat", { method: "POST", body: { message: text }, signal: op.signal });
+    if (!op.isCurrent()) return;
+    state.chat.merge([data.message, data.reply], { overwrite: true }); persistChat();
+    speak(data.reply?.text);
+  } catch (err) {
+    if (isAbortError(err)) {
+      setStatus("Stop pressed — message may already have reached Brain. Syncing chat…");
+      loadChat();
+    } else showError(err);
+  } finally {
+    op.done();
+    state.working = false; render();
+  }
+}
+function speak(text) {
+  if (state.settings.silent || !text || !("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 300));
+  utterance.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+  speechSynthesis.speak(utterance);
+}
+let audioCtx = null; // reuse one context; creating one per beep leaks contexts
+function beep(freq) {
+  if (state.settings.silent) return;
+  try {
+    if (!audioCtx || audioCtx.state === "closed") audioCtx = new AudioContext();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const osc = audioCtx.createOscillator();
+    osc.frequency.value = freq; osc.connect(audioCtx.destination);
+    osc.onended = () => osc.disconnect();
+    osc.start(); osc.stop(audioCtx.currentTime + 0.15);
+  } catch { /* no audio */ }
+}
+function toggleListening() {
+  if (state.listening) { state.recognition?.stop(); return; }
+  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
+  const rec = new Recognition();
+  rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+  rec.interimResults = true;
+  rec.continuous = false;
+  // Typed text is the baseline: interim/final speech appends after it,
+  // and each final segment submits exactly once.
+  const session = new VoiceSession($("chat-input").value);
+  rec.onresult = (e) => {
+    const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
+    const { display, submit } = session.handle(results);
+    $("chat-input").value = display;
+    if (submit) { openDrawer(); sendChat(submit); $("chat-input").value = session.baseline; }
+  };
+  rec.onend = () => { state.listening = false; $("mic-btn").classList.remove("listening"); render(); };
+  rec.onerror = (e) => { setStatus(`Mic: ${e.error}`); rec.onend(); };
+  state.recognition = rec;
+  try { rec.start(); state.listening = true; $("mic-btn").classList.add("listening"); render(); }
+  catch (err) { showError(err); }
+}
+async function setMode(drawer) {
+  $("drawer").hidden = !drawer;
+  $("app").className = drawer ? "drawer" : "collapsed";
+  if (invoke) await invoke("set_window_mode", { drawer }).catch(() => {});
+  render();
+}
+const openDrawer = () => setMode(true);
+function emergencyStop() {
+  state.generation++;               // cancel stream loop
+  state.abort?.abort();
+  const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
+  state.recognition?.stop();
+  speechSynthesis?.cancel();
+  state.listening = false; state.working = false;
+  state.character = { ...state.character, mood: "idle", bubble_text: "Stopped." };
+  setStatus(stopped.includes("approve")
+    ? "Emergency stop. Confirm was already sent — Brain may have executed it; verifying state."
+    : stopped.length ? "Emergency stop. In-flight request aborted (it may already have reached Brain)."
+    : "Emergency stop. Active work cancelled.");
+  render();
+  if (state.settingsValid) { streamLoop(state.generation); refreshState(); }
+}
+$("fox-btn").onclick = () => setMode($("drawer").hidden);
+$("collapse-btn").onclick = () => setMode(false);
+$("settings-btn").onclick = () => { $("settings").hidden = !$("settings").hidden; };
+$("mic-btn").onclick = toggleListening;
+$("silent").onchange = async (e) => {
+  state.settings.silent = e.target.checked;
+  if (state.settings.silent) speechSynthesis?.cancel();
+  await saveSettings().catch(showError);
+  setStatus(state.settings.silent ? "Silent Mode on." : "Silent Mode off.");
+};
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("chat-input").value.trim();
+  if (!text) return;
+  $("chat-input").value = "";
+  sendChat(text);
+};
+$("settings").onsubmit = async (e) => {
+  e.preventDefault();
+  const check = validateBrainUrl($("brain-url").value);
+  if (!check.ok) { $("settings-error").textContent = check.error; return; }
+  if ($("brain-token").value.trim().length < 16) {
+    $("settings-error").textContent = "Brain token must be at least 16 characters.";
+    return;
+  }
+  $("settings-error").textContent = "";
+  state.settings.brainUrl = check.url;
+  state.settings.brainToken = $("brain-token").value.trim();
+  state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
+  state.settingsValid = true;
+  await saveSettings().catch(showError);
+  state.generation++; state.abort?.abort();
+  await refreshState(); await loadChat();
+  streamLoop(state.generation);
+  setStatus("Settings saved.");
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (escDetector.press(performance.now()) === "double") emergencyStop();
+    else if (!$("drawer").hidden) setMode(false);
+  }
+  if (e.ctrlKey && e.code === "Space") { e.preventDefault(); toggleListening(); }
+});
+if (tauri?.event?.listen) {
+  tauri.event.listen("guardko://toggle-listening", () => { openDrawer(); toggleListening(); });
+  tauri.event.listen("guardko://emergency-stop", emergencyStop);
+  tauri.event.listen("guardko://toggle-silent", () => { $("silent").checked = !$("silent").checked; $("silent").onchange({ target: $("silent") }); });
+  tauri.event.listen("guardko://show", openDrawer);
+}
+await loadSettings();
+render();
+if (invoke) {
+  // Global-shortcut registration failures (e.g. Ctrl+Space taken by
+  // another app) must be visible, not silently swallowed in Rust.
+  try {
+    const errors = await invoke("shortcut_errors");
+    if (Array.isArray(errors) && errors.length) {
+      setStatus(`Shortcut unavailable: ${errors.join("; ")}. Tray/mouse controls still work.`);
+      openDrawer();
+    }
+  } catch { /* older build without the command */ }
+}
+// Polling safety net under SSE: unconditional, refreshState itself
+// no-ops while settings are invalid, so saving settings later (or
+// emergency-stop restarting the stream) never loses the poller.
+setInterval(refreshState, 30_000);
+if (state.settingsValid) {
+  await refreshState();
+  await loadChat();
+  streamLoop(state.generation);
+} else {
+  // Invalid/missing settings: do not connect anywhere; open settings.
+  $("settings").hidden = false;
+  openDrawer();
+  setStatus("Brain settings need attention before connecting.");
+}

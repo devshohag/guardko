@@ -1,0 +1,16 @@
+{
+  "name": "@guardko/desktop-win",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Guardko Windows Corner Companion (Tauri v2, vanilla JS frontend)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "node --test test/logic.test.mjs",
+    "check": "node --check src/main.js"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
