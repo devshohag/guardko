@@ -1,13 +1,13 @@
 /**
- * Brain Gateway (Phase 1.3): Kella Policy Gate + HTTP/WebSocket API,
- * event bus, character state, offline brief queue, synced chat.
- * Every tool execution still goes through KellaGate.execute() with the
- * labelled mock executor until real connectors land in Phase 1.5.
+ * Brain Gateway (Phase 1.5): Kella Policy Gate + HTTP/WebSocket API,
+ * event bus, character state, offline brief queue, synced chat, and
+ * product connectors. Every tool execution goes through
+ * KellaGate.execute(); the connector registry runs only on gate ALLOW.
  */
 import { V1_TOOLS } from "@guardko/contracts";
 
 export const BRAIN_GATEWAY = Object.freeze({
-  phase: "1.3",
+  phase: "1.5",
   status: "brain-gateway-api",
   toolCount: V1_TOOLS.length,
 });
@@ -47,3 +47,28 @@ export {
   type AuthRateLimitOptions,
 } from "./authRateLimit.js";
 export { mockExecutor, type MockToolResult } from "./executors.js";
+export {
+  CONNECTOR_ENDPOINTS,
+  ConnectorRegistry,
+  connectorRegistryFromEnv,
+  mockFixture,
+  validateConnectorBaseUrl,
+  type ConnectorRegistryOptions,
+  type ConnectorResult,
+  type ProductConnectorConfig,
+  type VpsCommandQueue,
+  type VpsQueuedCommand,
+} from "./connectors.js";
+export {
+  ConnectorHttpClient,
+  DEFAULT_BASE_BACKOFF_MS,
+  DEFAULT_MAX_BACKOFF_MS,
+  DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_TIMEOUT_MS,
+  type FetchImpl,
+  type HttpClientOptions,
+  type HttpRequestSpec,
+  type HttpResult,
+} from "./httpClient.js";
+export { MIN_REDACT_VALUE_LENGTH, redactSensitive } from "./redact.js";

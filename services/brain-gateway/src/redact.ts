@@ -11,6 +11,13 @@
 
 const REDACTED = "[redacted]";
 
+/**
+ * Exact-value redaction skips very short values: replacing every "abc" /
+ * "ok" in an error message would mangle non-sensitive context, and real
+ * secrets here are enforced >= 16 chars. Shape patterns still apply.
+ */
+export const MIN_REDACT_VALUE_LENGTH = 8;
+
 const SHAPE_PATTERNS: readonly { readonly pattern: RegExp; readonly replacement: string }[] = [
   // Guardko approval tokens: v1.<base64url>.<base64url>
   { pattern: /\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, replacement: REDACTED },
@@ -48,7 +55,7 @@ export function redactSensitive(
 ): string {
   let result = typeof text === "string" ? text : safeErrorMessage(text);
   for (const value of sensitiveValues) {
-    if (typeof value === "string" && value.length > 0) {
+    if (typeof value === "string" && value.length >= MIN_REDACT_VALUE_LENGTH) {
       result = result.split(value).join(REDACTED);
     }
   }

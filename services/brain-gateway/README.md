@@ -3,7 +3,8 @@
 24/7 Cloud Brain & MCP hub (TypeScript / Node.js 20+).
 
 Phase 1.2: **Kella Policy Gate** (`src/kellaGate.ts`). Phase 1.3 adds the
-HTTP/WebSocket API and event bus (`src/server.ts` entrypoint).
+HTTP/WebSocket API and event bus (`src/server.ts` entrypoint). Phase 1.5
+adds **product connectors** (`src/connectors.ts` + `src/httpClient.ts`).
 
 ## Kella Policy Gate
 
@@ -45,7 +46,7 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 |---|---|---|
 | `GET /health` | no | Liveness only, no data |
 | `GET /v1/tools` | Bearer | 12 locked V1 tools |
-| `POST /v1/execute` | Bearer | Through KellaGate; mock executor (connectors = Phase 1.5). CONFIRMED without token → `202` + `pending_approval` |
+| `POST /v1/execute` | Bearer | Through KellaGate into the connector registry. CONFIRMED without token → `202` + `pending_approval` |
 | `POST /v1/approve/:id` | Bearer | Human confirm: issues gate token, executes once. Unknown id `404`, expired (60s) `410`, replay denied |
 | `POST /v1/events/ingest` | Bearer | Critical → mood `alert` + offline brief; warn → brief; info → bubble only |
 | `GET /v1/character/state` | Bearer | CharacterSync contract |
@@ -98,3 +99,70 @@ in addition to this in-process limiter, and do not expose the gateway
 port directly. `X-Forwarded-For` is deliberately not trusted here —
 only honor it if the proxy is trusted to overwrite it, which would be
 a deliberate code change, not a config toggle.
+
+## Product connectors (Phase 1.5)
+
+The connector registry (`src/connectors.ts`) is the executor inside
+`KellaGate.execute()`, so **all 9 product tools pass the Policy Gate before
+any external API call** — `DENY` / `NEEDS_APPROVAL` never reach `fetch`
+(proven by test). Results are structured:
+`{ ok, tool_id, source, mock, data | error{code,message,status,retryable}, attempts }`.
+
+Config (env; legacy `*_API_BASE_URL` / `*_API_KEY` names also accepted):
+
+| Connector | URL | Token |
+|---|---|---|
+| Kella | `KELLA_API_URL` | `KELLA_API_TOKEN` |
+| WP Manage Panel | `WP_PANEL_API_URL` | `WP_PANEL_API_TOKEN` |
+| Email Monitor | `MAILMON_API_URL` | `MAILMON_API_TOKEN` |
+
+- Missing config for a connector → deterministic **mock fixtures labelled
+  `mock:true`** (offline). `GUARDKO_MOCK_CONNECTORS=1`/`true` forces mock for all, `0`/`false` forces
+  live; any other value **fails fast** (a typo must not silently run live).
+  Partial config (URL without token or vice versa) **fails fast** at startup.
+  `GUARDKO_REQUIRE_LIVE_CONNECTORS=1`/`true` (strict values, same parsing)
+  makes startup **fail if any connector is unconfigured or mock mode is
+  on** — set it in production so a missing env pair can never silently
+  serve mock fixtures.
+- Base URLs must be **https** (plain http only to loopback), no credentials,
+  query, or fragment, port 1-65535, no `.`/`..` path segments, and never
+  link-local/metadata hosts (`169.254.0.0/16`, `fe80::/10`,
+  `fd00:ec2::254`) even over https. Connector tokens must be **>= 16 chars**. Bearer token auth; redirects are **never followed**
+  (a redirect could downgrade https or bounce the token to another host).
+- Timeout 10s per attempt (`AbortController`), response cap 256KB, safe
+  JSON parsing, error messages redacted (tokens never appear in results).
+- **Retry only for idempotent reads** (GET) on 429/5xx/network errors,
+  capped exponential backoff + jitter, `Retry-After` honored (capped).
+  Writes (`block_ip`, `clear_cache`, `backup_or_update_site`,
+  `pause_sending`) are **never auto-retried** — a timed-out write may
+  already have taken effect. Writes send an `Idempotency-Key` header
+  (fresh UUID per execution) for APIs that support deduplication.
+
+### Adapter endpoint contract
+
+Real product API shapes are not known yet; these paths are the adapter
+contract to adjust in `CONNECTOR_ENDPOINTS` when the real APIs land:
+
+| Tool | Request |
+|---|---|
+| `kella.get_active_threats` | `GET /threats/active` |
+| `kella.audit_log_summary` | `GET /audit/summary` |
+| `kella.block_ip` | `POST /block-ip {ip}` |
+| `wp.site_health_check` | `GET /sites/{site_id}/health` |
+| `wp.clear_cache` | `POST /sites/{site_id}/clear-cache {}` |
+| `wp.backup_or_update_site` | `POST /sites/{site_id}/backup-or-update {operation}` |
+| `mailmon.check_blacklist_dns` | `GET /blacklist-dns?domain={domain}` |
+| `mailmon.mail_queue_status` | `GET /mail-queue/status` |
+| `mailmon.pause_sending` | `POST /pause-sending {domain}` |
+
+Response handling is tolerant: unknown fields are kept, JSON must be an
+object/array, and a 2xx body with `ok:false` maps to a structured error.
+
+### VPS tools
+
+The daemon is outbound-only, so the brain cannot call into it. `vps.*`
+tools return structured `vps_daemon_not_connected` (never fake success)
+unless a `VpsCommandQueue` is injected, in which case the command is
+queued (`{command_id, tool_id, params, queued_at}` — no approval token)
+for a future daemon-poll transport. Note: a CONFIRMED restart approval is
+consumed by the gate before dispatch, so re-approve once connected.
