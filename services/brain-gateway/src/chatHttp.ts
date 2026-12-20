@@ -122,6 +122,8 @@ export interface ChatHttpDeps {
     action: unknown,
   ) => Promise<{ status: number; body: Record<string, unknown> }>;
   readonly persistErrorField: () => { persist_error?: string };
+  /** Rate-limit client IP (trust-proxy aware; default socket address). */
+  readonly clientIp?: (req: IncomingMessage) => string;
   readonly now?: () => number;
   /** Chat messages per minute per IP (default 30). */
   readonly rateLimitPerMinute?: number;
@@ -144,7 +146,7 @@ export function createChatHandler(
     if (!message || message.length > 4000) {
       return sendError(res, 400, "message must be a non-empty string up to 4000 chars");
     }
-    const ip = req.socket.remoteAddress ?? "unknown";
+    const ip = deps.clientIp?.(req) ?? req.socket.remoteAddress ?? "unknown";
     const decision = limiter.tryAcquire(ip, deps.now?.() ?? Date.now());
     if (!decision.allowed) {
       return sendJson(res, 429, { error: "chat rate limit exceeded" },

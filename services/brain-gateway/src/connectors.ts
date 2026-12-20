@@ -14,7 +14,11 @@
  * fails closed with CONNECTOR_NOT_CONFIGURED, never mock data.
  */
 import { randomUUID } from "node:crypto";
-import { getTool, type ActionContract, type ToolSource } from "@guardko/contracts";
+import {
+  CONNECTOR_MODES, getTool,
+  type ActionContract, type ConnectorMode, type ConnectorModeSummary,
+  type ToolSource,
+} from "@guardko/contracts";
 import { ConnectorHttpClient, type FetchImpl } from "./httpClient.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
 import { strictEnvFlag } from "./envFlag.js";
@@ -157,6 +161,37 @@ export function mockFixture(action: ActionContract): Record<string, unknown> {
   }
 }
 
+/**
+ * Aggregate per-connector modes for client status honesty. Unknown or
+ * missing values count as not_configured (never assume live). Any
+ * not_configured/not_connected wins over mock (setup needed first);
+ * otherwise any mock makes the aggregate mock; "live" requires every
+ * connector live, with VPS polling as its live mode.
+ */
+export function connectorModeSummary(
+  modes: Readonly<Record<string, string>> | null | undefined,
+): ConnectorModeSummary {
+  const mode = (key: string): ConnectorMode => {
+    const value = modes?.[key];
+    return typeof value === "string" &&
+        CONNECTOR_MODES.includes(value as ConnectorMode)
+      ? value as ConnectorMode
+      : "not_configured";
+  };
+  const summary = {
+    kella: mode("kella"), wp: mode("wp"),
+    mailmon: mode("mailmon"), vps: mode("vps"),
+  };
+  const values = Object.values(summary);
+  const aggregate = values.some(
+      (v) => v === "not_configured" || v === "not_connected")
+    ? "not_configured" as const
+    : values.some((v) => v === "mock")
+      ? "mock" as const
+      : "live" as const;
+  return { ...summary, aggregate };
+}
+
 export class ConnectorRegistry {
   readonly #clients: Partial<Record<ProductSource, ConnectorHttpClient>>;
   readonly #mockAll: boolean;
@@ -235,6 +270,11 @@ export class ConnectorRegistry {
       mailmon: mode("mailmon"),
       vps: this.#mockAll ? "mock" : this.#vpsQueue ? "polling" : "not_connected",
     };
+  }
+
+  /** Mode summary for character state / client status honesty. */
+  modeSummary(): ConnectorModeSummary {
+    return connectorModeSummary(this.describe());
   }
 
   /** ToolExecutor for KellaGate.execute — gate decides ALLOW before this runs. */

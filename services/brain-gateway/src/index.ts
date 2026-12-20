@@ -15,21 +15,58 @@ export const BRAIN_GATEWAY = Object.freeze({
 export { KellaGate, type ApprovalRequestResult, type GateResult, type ToolExecutor } from "./kellaGate.js";
 export {
   AUDIT_TAIL_MAX_BYTES,
+  AuditChain,
   CompositeAuditLog,
+  DEFAULT_AUDIT_MAX_BYTES,
+  DEFAULT_AUDIT_MAX_FILES,
   FileAuditLog,
   InMemoryAuditLog,
+  computeAuditHash,
+  verifyAuditChain,
   type AuditEntry,
   type AuditLog,
+  type FileAuditLogOptions,
   type GateDecisionKind,
 } from "./auditLog.js";
 export { APPROVAL_TOKEN_TTL_MS } from "./approvalTokens.js";
 export { sanitizeParams, type SanitizeResult } from "./sanitize.js";
 export {
   createBrainGateway,
+  DEFAULT_HEADERS_TIMEOUT_MS,
+  DEFAULT_MAX_CONNECTIONS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   type BrainGateway,
   type BrainGatewayOptions,
 } from "./httpServer.js";
+export {
+  assertDistinctSecrets,
+  resolveMobileLinkSecret,
+  strictProduction,
+  type NamedSecret,
+  type ResolvedMobileLinkSecret,
+} from "./secrets.js";
+export {
+  clientIp,
+  DEFAULT_ROUTE_RATE_LIMITS,
+  DEFAULT_STREAM_MAX_CONCURRENT_GLOBAL,
+  DEFAULT_STREAM_MAX_CONCURRENT_PER_IP,
+  RATE_LIMIT_WINDOW_MS,
+  RouteRateLimiter,
+  RouteRateLimiters,
+  type RateLimitDecision,
+  type RateLimitRoute,
+  type RouteRateLimit,
+} from "./rateLimit.js";
+export {
+  blockIpDenial,
+  nonPublicIpCategory,
+  type NonPublicIpCategory,
+} from "./ipGuard.js";
 export { gatewayFromEnv, type EnvBrainGateway } from "./server.js";
+export {
+  loadDotEnv, parseDotEnv,
+  type LoadDotEnvOptions, type LoadDotEnvResult,
+} from "./envFile.js";
 export { EventBus, type BusMessage } from "./eventBus.js";
 export {
   BrainState,
@@ -52,6 +89,7 @@ export { mockExecutor, type MockToolResult } from "./executors.js";
 export {
   CONNECTOR_ENDPOINTS,
   ConnectorRegistry,
+  connectorModeSummary,
   connectorRegistryFromEnv,
   isPrivateOrNonPublicHost,
   mockFixture,
@@ -74,7 +112,7 @@ export {
   type HttpRequestSpec,
   type HttpResult,
 } from "./httpClient.js";
-export { MIN_REDACT_VALUE_LENGTH, redactSensitive } from "./redact.js";
+export { MIN_REDACT_VALUE_LENGTH, redactSensitive, redactToolResult } from "./redact.js";
 export {
   EscalationService,
   DEFAULT_ACK_TIMEOUT_MS,
@@ -138,3 +176,18 @@ export { createCorsPolicy, corsOriginsFromEnv, validateCorsOrigin, type CorsPoli
 export {
   isAllowlistedVpsService, VPS_SERVICE_ALLOWLIST, VPS_SERVICE_TOOLS, vpsServiceDenial,
 } from "./vpsAllowlist.js";
+export {
+  DEFAULT_PROACTIVE_INTERVAL_MS,
+  MAX_PROACTIVE_HISTORY_ENTRIES,
+  MAX_PROACTIVE_INTERVAL_MS,
+  MAX_PROACTIVE_TARGETS,
+  MIN_PROACTIVE_INTERVAL_MS,
+  ProactivePoller,
+  proactiveConfigFromEnv,
+  type ProactiveConfig,
+  type ProactiveHistoryEntry,
+  type ProactiveOptions,
+  type ProactivePollResult,
+  type ProactiveSource,
+  type ProactiveStatus,
+} from "./proactive.js";
