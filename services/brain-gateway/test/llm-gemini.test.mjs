@@ -113,11 +113,11 @@ describe("gemini llm router", () => {
 
   test("CONFIRMED call creates pending approval, never auto-executes; human approve runs it", async () => {
     const { gateway, requests, executed, chat, req } = await makeGateway([
-      callPart("kella.block_ip", { ip: "203.0.113.7" }),
+      callPart("kella.block_ip", { ip: "185.199.108.7" }),
       textPart("Confirm card-e Allow dau, tarpor block hobe."),
     ]);
     try {
-      const r = await chat("203.0.113.7 block koro");
+      const r = await chat("185.199.108.7 block koro");
       assert.equal(executed.length, 0, "executor must not run before human confirm");
       assert.deepEqual(r.json.llm.tool_calls,
         [{ tool_id: "kella.block_ip", decision: "NEEDS_APPROVAL" }]);
@@ -129,7 +129,7 @@ describe("gemini llm router", () => {
       const approved = await req(`/v1/approve/${pending[0].id}`, {});
       assert.equal(approved.status, 200);
       assert.equal(executed.length, 1);
-      assert.equal(executed[0].params.ip, "203.0.113.7");
+      assert.equal(executed[0].params.ip, "185.199.108.7");
     } finally { await gateway.close(); }
   });
 
@@ -287,12 +287,12 @@ describe("gemini llm router", () => {
     assert.ok(denied.retryAfterSeconds >= 1);
     assert.equal(limiter.trackedIpCount, 3);
     // After the window, stale per-IP entries are pruned, not kept forever.
-    assert.equal(limiter.tryAcquire("198.51.100.9", t0 + 61_000).allowed, true);
+    assert.equal(limiter.tryAcquire("185.199.109.9", t0 + 61_000).allowed, true);
     assert.equal(limiter.trackedIpCount, 1);
     assert.equal(limiter.globalCount, 1);
     // Per-IP cap still applies inside the window.
-    assert.equal(limiter.tryAcquire("198.51.100.9", t0 + 61_000).allowed, true);
-    assert.equal(limiter.tryAcquire("198.51.100.9", t0 + 61_000).allowed, false);
+    assert.equal(limiter.tryAcquire("185.199.109.9", t0 + 61_000).allowed, true);
+    assert.equal(limiter.tryAcquire("185.199.109.9", t0 + 61_000).allowed, false);
     assert.throws(() => new ChatRateLimiter({ globalLimit: 0 }), /globalRateLimit/);
   });
 

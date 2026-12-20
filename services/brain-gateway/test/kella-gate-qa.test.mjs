@@ -25,14 +25,14 @@ function makeGate(overrides = {}) {
 const blockIp = (extra = {}) => ({
   tool_id: "kella.block_ip",
   risk_tier: "CONFIRMED",
-  params: { ip: "203.0.113.7" },
+  params: { ip: "185.199.108.7" },
   ...extra,
 });
 
 describe("QA1: malformed input never crashes the gate, always DENY + audit", () => {
   test("circular params denied with audit entry and null params_hash", async () => {
     const { gate, auditLog } = makeGate();
-    const params = { ip: "203.0.113.7" };
+    const params = { ip: "185.199.108.7" };
     params.self = params;
     const r = await gate.execute(
       { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params },
@@ -62,7 +62,7 @@ describe("QA1: malformed input never crashes the gate, always DENY + audit", () 
     const input = {
       tool_id: "kella.block_ip",
       risk_tier: "CONFIRMED",
-      params: { ip: "203.0.113.7" },
+      params: { ip: "185.199.108.7" },
       get approval_token() {
         reads += 1;
         return reads === 1 ? approval_token : undefined;
@@ -81,7 +81,7 @@ describe("QA1: malformed input never crashes the gate, always DENY + audit", () 
     const hostile = {
       tool_id: "kella.block_ip",
       risk_tier: "CONFIRMED",
-      params: { ip: "203.0.113.7" },
+      params: { ip: "185.199.108.7" },
       get approval_token() { throw new Error("boom"); },
     };
     const r1 = await gate.execute(hostile, async () => "x");
@@ -102,7 +102,7 @@ describe("QA1: malformed input never crashes the gate, always DENY + audit", () 
 
 describe("QA2: strict IP validation", () => {
   const valid = [
-    "1.2.3.4", "0.0.0.0", "255.255.255.255", "203.0.113.7",
+    "1.2.3.4", "0.0.0.0", "255.255.255.255", "185.199.108.7",
     "::", "::1", "fe80::1", "2001:db8::1", "::ffff:1.2.3.4",
     "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "fe80:0:0:0:0:0:0:1",
   ];
