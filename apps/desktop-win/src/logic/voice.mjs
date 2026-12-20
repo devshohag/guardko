@@ -1,14 +1,31 @@
 // Voice input helpers: language resolution + final-result dedupe that
 // never overwrites what the user already typed.
 export const VOICE_LANGS = ["auto", "bn-BD", "en-US"];
+export const DEFAULT_VOICE_LANG = "bn-BD";
 export function normalizeVoiceLang(v) {
-  return VOICE_LANGS.includes(v) ? v : "auto";
+  return VOICE_LANGS.includes(v) ? v : DEFAULT_VOICE_LANG;
 }
-/** auto -> bn-BD when the browser/OS language is Bangla, else en-US. */
-export function resolveVoiceLang(setting, navigatorLang = "") {
+/** Guardko's user speaks Bangla/Banglish: auto always means bn-BD,
+ *  never the OS language (Windows en-US silently broke Bangla STT/TTS). */
+export function resolveVoiceLang(setting, _navigatorLang = "") {
   const s = normalizeVoiceLang(setting);
-  if (s !== "auto") return s;
-  return String(navigatorLang).toLowerCase().startsWith("bn") ? "bn-BD" : "en-US";
+  return s === "auto" ? DEFAULT_VOICE_LANG : s;
+}
+const BANGLISH = /\b(bro|bhai|vai|ami|tumi|kemon|acho|ache|koro|korbo|bolo|bolte|shuno|sunno|dekho|ki|keno|kothay|hobe|hoise|lagbe|chai|parbo|parina|thik|bhalo|vhalo|ekhon|ajke|kalke|dhonnobad)\b/i;
+/** Detect reply language for TTS: Bangla script or Banglish -> bn-BD. */
+export function detectTextLang(text) {
+  const s = String(text ?? "");
+  if (/[\u0980-\u09FF]/.test(s) || BANGLISH.test(s)) return "bn-BD";
+  return "en-US";
+}
+/** Pick a matching TTS voice: exact lang, then language prefix, else null. */
+export function pickVoice(voices, lang) {
+  const list = Array.from(voices ?? []);
+  const want = String(lang).toLowerCase();
+  return list.find((v) => String(v?.lang ?? "").toLowerCase() === want)
+    ?? list.find((v) => String(v?.lang ?? "").toLowerCase().startsWith(want.split("-")[0] + "-"))
+    ?? list.find((v) => /bangla|bengali/i.test(String(v?.name ?? "")) && want.startsWith("bn"))
+    ?? null;
 }
 
 /**

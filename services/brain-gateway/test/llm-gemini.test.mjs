@@ -307,7 +307,7 @@ describe("gemini llm router", () => {
         body: JSON.stringify({ message: "hi" }),
       });
       const json = await res.json();
-      assert.match(json.reply.text, /stub/);
+      assert.match(json.reply.text, /GEMINI_API_KEY/);
       assert.equal(json.llm.mock, true);
     } finally { await gateway.close(); }
   });

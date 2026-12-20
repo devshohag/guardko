@@ -5,7 +5,7 @@ import { ChatStore } from "./logic/chatStore.mjs";
 import { SseParser } from "./logic/sseParser.mjs";
 import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
-import { VoiceSession, normalizeVoiceLang, resolveVoiceLang } from "./logic/voice.mjs";
+import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
@@ -14,7 +14,7 @@ import { createFoxView } from "./logic/foxSprite.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto" },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "bn-BD" },
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
@@ -302,7 +302,9 @@ function speak(text) {
   if (state.settings.silent || !text || !("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 300));
-  utterance.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+  utterance.lang = state.settings.voiceLang === "en-US" ? "en-US" : detectTextLang(text);
+  const voice = pickVoice(speechSynthesis.getVoices?.() ?? [], utterance.lang);
+  if (voice) utterance.voice = voice;
   speechSynthesis.speak(utterance);
 }
 let audioCtx = null; // reuse one context; creating one per beep leaks contexts

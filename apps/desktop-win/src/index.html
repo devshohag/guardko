@@ -9,15 +9,15 @@
 <body>
 <main id="app" class="collapsed" data-mood="idle">
   <section id="drawer" aria-label="Guardko drawer" hidden>
-    <header id="drawer-head" data-tauri-drag-region title="Drag to move">
+    <header id="drawer-head" data-tauri-drag-region="deep" title="Drag to move">
       <span class="logo" aria-hidden="true" data-tauri-drag-region>
         <svg viewBox="0 0 48 48"><path d="M24 4 L40 10 V24 Q40 38 24 44 Q8 38 8 24 V10 Z" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
         <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
         <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
       </span>
       <span class="head-text" data-tauri-drag-region><strong data-tauri-drag-region>Guardko</strong><small data-tauri-drag-region>AI Assistant</small></span>
-      <span id="conn-dot" title="Brain connection"></span>
-      <span id="mood-label">Idle</span>
+      <span id="conn-dot" title="Brain connection" data-tauri-drag-region></span>
+      <span id="mood-label" data-tauri-drag-region>Idle</span>
       <label id="silent-wrap" title="Silent Mode: no voice, no sounds">
         <input type="checkbox" id="silent" /> Silent
       </label>
@@ -43,7 +43,7 @@
       </label>
       <label>Voice language
         <select id="voice-lang">
-          <option value="auto">Auto (system)</option>
+          <option value="auto">Auto (Bangla)</option>
           <option value="bn-BD">Bangla (bn-BD)</option>
           <option value="en-US">English (en-US)</option>
         </select>
