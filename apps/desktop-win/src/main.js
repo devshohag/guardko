@@ -67,6 +67,13 @@ function render() {
   const protection = protectionStatus({
     connected: state.connected, connectors: state.character.connectors,
   });
+  const activeEl = $("idle-active");
+  activeEl.textContent = protection.level === "protected" ? "• Active"
+    : protection.level === "offline" ? "• Offline" : "• Setup needed";
+  activeEl.className = `active ${protection.level === "protected" ? "ok"
+    : protection.level === "offline" ? "off" : "warn"}`;
+  $("conn-dot").className = protection.level === "protected" ? "on"
+    : state.connected ? "warn" : "";
   $("idle-line1").textContent = protection.line1;
   $("idle-line2").textContent = protection.line2;
   const rowClass = protection.level === "protected" ? "ok"
@@ -82,7 +89,6 @@ function render() {
   const bubble = $("bubble");
   bubble.hidden = !$("drawer").hidden || !state.character.bubble_text;
   bubble.textContent = state.character.bubble_text;
-  $("conn-dot").className = state.connected ? "on" : "";
   renderBrief(); renderConfirm(pending[0] ?? null); renderChat(); }
 function renderBrief() {
   const brief = state.character.offline_brief;
@@ -242,8 +248,10 @@ async function approvePending(id) {
   state.approvingId = id; state.working = true; render();
   const op = state.ops.begin("approve");
   try {
-    await brainFetch(`/v1/approve/${encodeURIComponent(id)}`, { method: "POST", body: {}, signal: op.signal });
-    if (op.isCurrent()) setStatus("Approved and executed.");
+    const res = await brainFetch(`/v1/approve/${encodeURIComponent(id)}`, { method: "POST", body: {}, signal: op.signal });
+    if (op.isCurrent()) setStatus(res?.success === false
+      ? "Approved, but it did NOT execute — connector not configured / failed. Check setup."
+      : "Approved and executed.");
   } catch (err) {
     if (isAbortError(err)) {
       setStatus("Stop pressed after Confirm was sent — Brain may already have executed it. Checking…");

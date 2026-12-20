@@ -30,6 +30,10 @@ import { blockIpDenial } from "./ipGuard.js";
 
 export interface GateResult<T> {
   readonly decision: GateDecisionKind;
+  /** True only when the executor ran AND reported success (result.ok !== false). */
+  readonly executed: boolean;
+  /** Clear success flag: false for DENY/NEEDS_APPROVAL/executor failure/ok:false results. */
+  readonly success: boolean;
   readonly reason: string;
   readonly tool_id: string | null;
   readonly risk_tier: string | null;
@@ -189,7 +193,7 @@ export class KellaGate {
       const reason = `${tool.id} is CONFIRMED and requires human approval`;
       const auditError = await this.#audit(tool, "NEEDS_APPROVAL", reason, action.params);
       return {
-        decision: "NEEDS_APPROVAL",
+        decision: "NEEDS_APPROVAL", executed: false, success: false,
         reason,
         tool_id: tool.id,
         risk_tier: tool.risk,
@@ -217,7 +221,7 @@ export class KellaGate {
     if (auditError && tool.risk !== "SILENT") {
       if (verifiedPayload) this.#tokens.release(verifiedPayload);
       return {
-        decision: "DENY",
+        decision: "DENY", executed: false, success: false,
         reason: `audit log write failed; ${tool.risk} action not executed (fail-closed)`,
         tool_id: tool.id,
         risk_tier: tool.risk,
@@ -243,9 +247,11 @@ export class KellaGate {
         `execution completed in ${Math.max(0, this.#now() - startedAtMs)}ms`,
         action.params);
       const surfacedAuditError = completionError ?? auditError;
+      const ok = !(isRecord(result) && result.ok === false);
       return {
-        decision: "ALLOW",
-        reason: `${tool.risk} action executed`,
+        decision: "ALLOW", executed: ok, success: ok,
+        reason: ok ? `${tool.risk} action executed`
+          : `${tool.risk} action allowed but connector reported failure (not executed)`,
         tool_id: tool.id,
         risk_tier: tool.risk,
         result,
@@ -259,7 +265,7 @@ export class KellaGate {
         action.params);
       const surfacedAuditError = executionAuditError ?? auditError;
       return {
-        decision: "ALLOW",
+        decision: "ALLOW", executed: false, success: false,
         reason: `${tool.risk} action allowed but executor failed`,
         tool_id: tool.id,
         risk_tier: tool.risk,
@@ -389,7 +395,7 @@ export class KellaGate {
       auditError = this.#redact(safeErrorMessage(error), snapshot.token);
     }
     return {
-      decision: "DENY",
+      decision: "DENY", executed: false, success: false,
       reason: safeReason,
       tool_id: toolId,
       risk_tier: riskTier,

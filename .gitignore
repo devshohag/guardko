@@ -12,3 +12,6 @@ coverage/
 *.log
 review_pack.txt
 REVIEW_RESULT.md
+
+# Runtime data (audit/state) — never commit
+data/

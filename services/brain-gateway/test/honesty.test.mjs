@@ -184,3 +184,85 @@ describe("dismiss endpoint auth (desktop Cancel)", () => {
     });
   });
 });
+
+describe("decision semantics: executed/success", () => {
+  test("connector ok:false (not_configured) => ALLOW compat but executed/success false", async () => {
+    const gate = new KellaGate({ secret: SECRET, auditLog: new InMemoryAuditLog() });
+    const registry = connectorRegistryFromEnv({ GUARDKO_MOCK_CONNECTORS: "0" });
+    const result = await gate.execute(
+      { tool_id: "kella.get_active_threats", risk_tier: "SILENT", params: {} },
+      (action) => registry.execute(action));
+    assert.equal(result.decision, "ALLOW");
+    assert.equal(result.executed, false);
+    assert.equal(result.success, false);
+    assert.equal(result.result.ok, false);
+    assert.equal(result.result.error.code, "CONNECTOR_NOT_CONFIGURED");
+  });
+
+  test("ok:true => executed/success true; DENY and NEEDS_APPROVAL => false", async () => {
+    const gate = new KellaGate({ secret: SECRET, auditLog: new InMemoryAuditLog() });
+    const ok = await gate.execute(
+      { tool_id: "vps.metrics", risk_tier: "SILENT", params: {} },
+      async () => ({ ok: true }));
+    assert.deepEqual([ok.executed, ok.success], [true, true]);
+    const deny = await gate.execute(
+      { tool_id: "evil.shell", risk_tier: "SILENT", params: {} },
+      async () => ({ ok: true }));
+    assert.deepEqual([deny.decision, deny.executed, deny.success], ["DENY", false, false]);
+    const needs = await gate.execute(
+      { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "45.33.12.9" } },
+      async () => ({ ok: true }));
+    assert.deepEqual([needs.decision, needs.executed, needs.success],
+      ["NEEDS_APPROVAL", false, false]);
+  });
+});
+
+describe("escalation brief honesty on approve", () => {
+  test("ALLOW + success:false brief says NOT executed, never 'and executed'", async () => {
+    await withGateway({
+      executor: async () => ({
+        ok: false,
+        error: { code: "CONNECTOR_NOT_CONFIGURED", message: "not configured" },
+      }),
+    }, async (base) => {
+      const pending = await req(base, "/v1/execute", {
+        method: "POST",
+        body: { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.9" } },
+      });
+      assert.equal(pending.status, 202);
+      const approved = await req(base, `/v1/approve/${pending.json.pending_approval.id}`,
+        { method: "POST", body: {} });
+      assert.equal(approved.status, 200);
+      assert.equal(approved.json.decision, "ALLOW");
+      assert.equal(approved.json.success, false);
+      assert.equal(approved.json.executed, false);
+
+      const state = await req(base, "/v1/character/state");
+      const brief = state.json.offline_brief.map((e) => e.summary);
+      assert.ok(brief.some((s) => s.includes("but NOT executed")),
+        `brief must say NOT executed, got: ${JSON.stringify(brief)}`);
+      assert.ok(!brief.some((s) => s.includes("and executed")),
+        `brief must never claim executed, got: ${JSON.stringify(brief)}`);
+      const entry = state.json.offline_brief
+        .find((e) => e.summary.includes("but NOT executed"));
+      assert.equal(entry.severity, "warn");
+    });
+  });
+
+  test("ALLOW + success:true brief says approved and executed (info)", async () => {
+    await withGateway({ executor: async () => ({ ok: true }) }, async (base) => {
+      const pending = await req(base, "/v1/execute", {
+        method: "POST",
+        body: { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.10" } },
+      });
+      const approved = await req(base, `/v1/approve/${pending.json.pending_approval.id}`,
+        { method: "POST", body: {} });
+      assert.equal(approved.json.success, true);
+      const state = await req(base, "/v1/character/state");
+      const entry = state.json.offline_brief
+        .find((e) => e.summary.includes("and executed"));
+      assert.ok(entry, JSON.stringify(state.json.offline_brief));
+      assert.equal(entry.severity, "info");
+    });
+  });
+});

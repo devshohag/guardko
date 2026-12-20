@@ -128,7 +128,15 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 - **Auth**: exactly `Authorization: Bearer <token>` (single space, no
   padding); failed auth is rate-limited per IP (default 30 failures
   / 60s → `429` until the window expires, `/health` exempt,
-  configurable via `authRateLimit` gateway options).
+  configurable via `authRateLimit` gateway options). The limit is
+  checked **before** the credential, so a limited IP gets `429`
+  even with the correct one — checking it first would make the
+  limiter a brute-force oracle (correct guess = `200`, wrong =
+  `429`) and guessing could continue past the budget. Behind a
+  shared NAT/proxy this can lock out the operator together with an
+  attacker; mitigate by keying limiters on the real client IP
+  (`GUARDKO_TRUST_PROXY=1`, see deployment note below) and edge
+  rate limiting at the proxy.
 
 ### Batch C security hardening
 
