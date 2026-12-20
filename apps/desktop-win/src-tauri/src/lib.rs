@@ -8,7 +8,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -33,6 +35,21 @@ struct Settings {
     /// so the frontend opens Settings instead of connecting anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings_error: Option<String>,
+    /// Legacy persisted collapsed top-left (logical px). Read-only
+    /// migration source for the anchor below; no longer written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_y: Option<f64>,
+    /// Persisted bottom-right anchor (logical px) of the COLLAPSED
+    /// window, restored clamped to the monitor work area. Only ever
+    /// written from a collapsed, non-minimized window (see
+    /// should_persist_anchor) so drawer geometry / minimized
+    /// coordinates can never poison the restore position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_anchor_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_anchor_y: Option<f64>,
 }
 fn default_voice_lang() -> String {
     "auto".into()
@@ -49,8 +66,62 @@ impl Default for Settings {
             low_power: false,
             voice_lang: default_voice_lang(),
             settings_error: None,
+            window_x: None,
+            window_y: None,
+            window_anchor_x: None,
+            window_anchor_y: None,
         }
     }
+}
+
+impl Settings {
+    /// Bottom-right anchor, migrating the legacy collapsed top-left
+    /// (96x96 fox) when no anchor has been written yet.
+    fn anchor(&self) -> Option<(f64, f64)> {
+        self.window_anchor_x
+            .zip(self.window_anchor_y)
+            .or_else(|| self.window_x.zip(self.window_y).map(|(x, y)| (x + 96.0, y + 96.0)))
+    }
+}
+
+/// One shared mutex for ALL settings.json access (get/save/position
+/// flush/dock read): the debounced position writer and save_settings
+/// can never interleave read-modify-write and clobber each other
+/// (they also share the same .tmp path, so this is load-bearing).
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_settings() -> std::sync::MutexGuard<'static, ()> {
+    SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// True while the drawer is open; anchor persistence is collapsed-only.
+static DRAWER_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Anchor persistence gate: only a collapsed, non-minimized window may
+/// write the restore anchor. Drawer moves and minimized coordinates
+/// (Windows reports e.g. -32000,-32000) are ignored.
+fn should_persist_anchor(drawer: bool, minimized: bool) -> bool {
+    !drawer && !minimized
+}
+
+/// Bottom-right anchor from a window top-left + size (logical px).
+fn anchor_from(pos: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    (pos.0 + size.0, pos.1 + size.1)
+}
+
+/// Debounce window for position writes: a drag fires dozens of Moved
+/// events; settings.json is written once, this long after the last.
+const POSITION_DEBOUNCE: Duration = Duration::from_millis(400);
+
+struct PendingAnchor {
+    anchor: (f64, f64),
+    updated: Instant,
+}
+static PENDING_ANCHOR: Mutex<Option<PendingAnchor>> = Mutex::new(None);
+static ANCHOR_WORKER: AtomicBool = AtomicBool::new(false);
+
+fn pending_ready(updated: Instant, now: Instant) -> bool {
+    now.duration_since(updated) >= POSITION_DEBOUNCE
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -149,6 +220,7 @@ fn get_settings(app: AppHandle) -> Settings {
     let Ok(path) = settings_path(&app) else {
         return Settings::default();
     };
+    let _guard = lock_settings();
     let mut settings: Settings = fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -177,10 +249,109 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     }
     settings.settings_error = None;
     let path = settings_path(&app)?;
+    // Shared settings mutex: hold across the whole read-modify-write so
+    // the debounced anchor flush cannot clobber (or be clobbered by)
+    // this save. A pending debounced anchor is newer than the anchor
+    // in this payload, so it wins when present.
+    let _guard = lock_settings();
+    if settings.window_anchor_x.is_none() || settings.window_anchor_y.is_none() {
+        if let Some(old) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+        {
+            if let Some((ax, ay)) = old.anchor() {
+                settings.window_anchor_x = settings.window_anchor_x.or(Some(ax));
+                settings.window_anchor_y = settings.window_anchor_y.or(Some(ay));
+            }
+        }
+    }
+    if let Some(pending) = PENDING_ANCHOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        settings.window_anchor_x = Some(pending.anchor.0);
+        settings.window_anchor_y = Some(pending.anchor.1);
+    }
+    settings.window_x = None;
+    settings.window_y = None;
     let tmp = path.with_extension("json.tmp");
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// Write the anchor into settings.json under the shared settings mutex.
+fn write_anchor(app: &AppHandle, anchor: (f64, f64)) {
+    let Ok(path) = settings_path(app) else { return };
+    let _guard = lock_settings();
+    let mut settings: Settings = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if settings.anchor() == Some(anchor) {
+        return;
+    }
+    settings.window_anchor_x = Some(anchor.0);
+    settings.window_anchor_y = Some(anchor.1);
+    settings.window_x = None;
+    settings.window_y = None;
+    settings.settings_error = None;
+    if let Ok(raw) = serde_json::to_string_pretty(&settings) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, raw).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// Schedule a debounced anchor write (400ms after the last move).
+/// A single worker thread coalesces the Moved-event storm of a drag
+/// into one settings.json write.
+fn schedule_anchor_persist(app: AppHandle, anchor: (f64, f64)) {
+    {
+        let mut pending = PENDING_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+        *pending = Some(PendingAnchor {
+            anchor,
+            updated: Instant::now(),
+        });
+    }
+    if ANCHOR_WORKER.swap(true, Ordering::SeqCst) {
+        return; // worker already running; it will see the new pending
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let ready = {
+            let mut pending = PENDING_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+            match pending.as_ref() {
+                None => {
+                    // Clear the flag while holding the pending lock so
+                    // a concurrent schedule either lands before this
+                    // check (worker sees it) or after (it spawns a
+                    // fresh worker) — never in between and lost.
+                    ANCHOR_WORKER.store(false, Ordering::SeqCst);
+                    return;
+                }
+                Some(p) if pending_ready(p.updated, Instant::now()) => pending.take(),
+                Some(_) => None,
+            }
+        };
+        if let Some(p) = ready {
+            write_anchor(&app, p.anchor);
+        }
+    });
+}
+
+/// Flush any pending debounced anchor immediately (window close /
+/// tray quit), so the last drag position survives shutdown.
+fn flush_anchor_persist(app: &AppHandle) {
+    let pending = PENDING_ANCHOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(p) = pending {
+        write_anchor(app, p.anchor);
+    }
 }
 
 /// Dock bottom-right of the primary monitor (above the taskbar work area
@@ -202,7 +373,19 @@ fn dock(window: &WebviewWindow, drawer: bool, corner: bool) {
         h = h.min((size.height - 80.0).max(96.0));
     }
     // Current bottom-right anchor (logical), if readable.
-    let anchor = if corner { None } else { window
+    let saved = if corner {
+        // Persisted bottom-right anchor (collapsed-only writes);
+        // read under the shared settings mutex.
+        let _guard = lock_settings();
+        settings_path(window.app_handle())
+            .ok()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+            .and_then(|s| s.anchor())
+    } else {
+        None
+    };
+    let anchor = if corner { saved } else { window
         .outer_position()
         .ok()
         .zip(window.outer_size().ok())
@@ -232,6 +415,10 @@ fn set_window_mode(app: AppHandle, drawer: bool) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("main window missing")?;
+    // Set before dock() moves the window, so the Moved events dock()
+    // itself fires are gated by the NEW mode (expanding never writes
+    // the anchor; collapsing writes the restored bottom-right).
+    DRAWER_MODE.store(drawer, Ordering::SeqCst);
     dock(&window, drawer, false);
     let _ = window.set_focus();
     Ok(())
@@ -280,6 +467,33 @@ pub fn run() {
             let handle = app.handle().clone();
             if let Some(window) = handle.get_webview_window("main") {
                 dock(&window, false, true);
+                let win = window.clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Moved(pos) => {
+                        // Persist ONLY the bottom-right anchor, ONLY
+                        // from a collapsed, non-minimized window, and
+                        // debounced (400ms) under the shared settings
+                        // mutex — drawer drags and minimized
+                        // coordinates never poison the restore spot.
+                        let minimized = win.is_minimized().unwrap_or(false);
+                        if !should_persist_anchor(DRAWER_MODE.load(Ordering::SeqCst), minimized) {
+                            return;
+                        }
+                        let scale = win.scale_factor().unwrap_or(1.0);
+                        let logical = pos.to_logical::<f64>(scale);
+                        let size = win
+                            .outer_size()
+                            .map(|s| s.to_logical::<f64>(scale))
+                            .unwrap_or(LogicalSize::new(96.0, 96.0));
+                        let anchor = anchor_from((logical.x, logical.y), (size.width, size.height));
+                        schedule_anchor_persist(win.app_handle().clone(), anchor);
+                    }
+                    tauri::WindowEvent::CloseRequested { .. }
+                    | tauri::WindowEvent::Destroyed => {
+                        flush_anchor_persist(win.app_handle());
+                    }
+                    _ => {}
+                });
             }
             // Global shortcuts. Bare Escape is deliberately NOT registered:
             // it would swallow Esc in every Windows app. Emergency stop is
@@ -321,7 +535,10 @@ pub fn run() {
                     "stop" => {
                         let _ = app.emit("guardko://emergency-stop", ());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        flush_anchor_persist(app);
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .build(app)?;
@@ -333,7 +550,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{emergency_stop_shortcut, talk_shortcut, validate_brain_url};
+    use super::{
+        anchor_from, emergency_stop_shortcut, pending_ready, should_persist_anchor, talk_shortcut,
+        validate_brain_url, Settings, POSITION_DEBOUNCE,
+    };
+    use std::time::{Duration, Instant};
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     #[test]
@@ -355,6 +576,37 @@ mod tests {
         assert!(validate_brain_url("https://brain.example.com/a/../b").is_err());
         assert!(validate_brain_url("https://brain.example.com:99999").is_err());
         assert!(validate_brain_url("not a url").is_err());
+    }
+
+    #[test]
+    fn anchor_persists_only_collapsed_non_minimized() {
+        assert!(should_persist_anchor(false, false));
+        assert!(!should_persist_anchor(true, false)); // drawer drag
+        assert!(!should_persist_anchor(false, true)); // minimized coords
+        assert!(!should_persist_anchor(true, true));
+        assert_eq!(anchor_from((100.0, 200.0), (96.0, 96.0)), (196.0, 296.0));
+    }
+
+    #[test]
+    fn anchor_migrates_legacy_top_left() {
+        let mut s = Settings::default();
+        assert_eq!(s.anchor(), None);
+        s.window_x = Some(100.0);
+        s.window_y = Some(200.0);
+        assert_eq!(s.anchor(), Some((196.0, 296.0))); // +96 collapsed fox
+        s.window_anchor_x = Some(500.0);
+        s.window_anchor_y = Some(600.0);
+        assert_eq!(s.anchor(), Some((500.0, 600.0))); // anchor wins
+    }
+
+    #[test]
+    fn position_debounce_waits_full_window() {
+        assert!(POSITION_DEBOUNCE >= Duration::from_millis(300));
+        assert!(POSITION_DEBOUNCE <= Duration::from_millis(500));
+        let t0 = Instant::now();
+        assert!(!pending_ready(t0, t0));
+        assert!(!pending_ready(t0, t0 + POSITION_DEBOUNCE - Duration::from_millis(1)));
+        assert!(pending_ready(t0, t0 + POSITION_DEBOUNCE));
     }
 
     #[test]
