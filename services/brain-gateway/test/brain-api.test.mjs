@@ -150,6 +150,8 @@ describe("execute + approve flow", () => {
   });
 
   test("expired pending approval is 410 and does not execute", async () => {
+    // Phase 1.7: desktop online, so no mobile escalation/extension.
+    await req("/v1/desktop/heartbeat", { method: "POST", body: {} });
     const pending = await req("/v1/execute", {
       method: "POST",
       body: { tool_id: "mailmon.pause_sending", risk_tier: "CONFIRMED", params: { domain: "example.com" } },

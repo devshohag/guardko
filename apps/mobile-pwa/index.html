@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1120">
+<title>Guardko Mobile</title>
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="icon" href="/app/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/app/icon-192.png">
+<link rel="stylesheet" href="/app/styles.css">
+</head>
+<body>
+<header>
+  <div class="fox" id="fox" aria-hidden="true">🦊</div>
+  <div>
+    <h1>Guardko</h1>
+    <p id="mood">Connecting…</p>
+  </div>
+  <span id="presence" class="pill">desktop ?</span>
+</header>
+
+<main>
+  <section id="alerts" aria-live="polite"></section>
+
+  <section>
+    <h2>Pending approvals</h2>
+    <div id="pending"><p class="muted">None.</p></div>
+  </section>
+
+  <section>
+    <h2>Catch-up brief <span id="brief-count" class="pill"></span></h2>
+    <div id="brief"><p class="muted">All caught up.</p></div>
+    <button id="ack" class="secondary" type="button">Mark all caught up</button>
+  </section>
+
+  <section>
+    <h2>Recent chat</h2>
+    <div id="chat"><p class="muted">No messages.</p></div>
+  </section>
+
+  <section>
+    <h2>Settings</h2>
+    <label>Brain URL <input id="brain-url" type="url" autocomplete="off" placeholder="https://brain.example.com"></label>
+    <label>Operator token <input id="token" type="password" autocomplete="off" placeholder="BRAIN_API_TOKEN"></label>
+    <p class="muted">Token is stored only on this device (localStorage). Anyone with
+    this phone + token can approve actions — use a screen lock. The token is
+    sent only to the Brain URL above, over https.</p>
+    <button id="save" type="button">Save &amp; connect</button>
+    <button id="notify" class="secondary" type="button">Enable notifications</button>
+    <p id="status" class="muted" role="status"></p>
+  </section>
+</main>
+<script type="module" src="/app/app.js"></script>
+</body>
+</html>

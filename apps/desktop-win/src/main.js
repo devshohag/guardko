@@ -172,6 +172,9 @@ function brainFetch(path, opts) { return brain.fetchJson(path, opts); }
 async function refreshState() {
   if (!state.settingsValid) { render(); return; }
   try {
+    // Phase 1.7 presence: Brain escalates to WhatsApp/PWA only when
+    // this heartbeat goes stale (desktop offline).
+    await brainFetch("/v1/desktop/heartbeat", { method: "POST", body: {} }).catch(() => {});
     state.character = normalizeCharacterState(await brainFetch("/v1/character/state"));
     state.connected = true;
   } catch { state.connected = false; }

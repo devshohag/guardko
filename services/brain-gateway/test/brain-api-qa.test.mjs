@@ -134,6 +134,8 @@ describe("malformed approve id + persist failure", () => {
     const state = new BrainState({ persistPath: join(blocker, "state.json") });
     const { gateway, base } = await startGateway({ state });
     try {
+      // Phase 1.7: desktop online, so critical ingest adds no escalation brief.
+      await req(base, "/v1/desktop/heartbeat", { method: "POST", body: {} });
       const ingest = await req(base, "/v1/events/ingest", {
         method: "POST",
         body: { source: "kella", severity: "critical", summary: "persist probe" },

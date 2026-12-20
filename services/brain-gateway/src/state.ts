@@ -53,7 +53,8 @@ const CHAT_ROLES: ReadonlySet<string> = new Set(["user", "assistant"]);
 export interface PendingApprovalRecord {
   readonly approval: PendingApproval;
   readonly action: ActionContract;
-  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  expiresAtMs: number;
   /** tool_id + canonical params; identical executes dedupe to one pending. */
   readonly dedupeKey: string;
 }
@@ -203,7 +204,7 @@ export class BrainState {
       summary,
       expires_at: new Date(expiresAtMs).toISOString(),
     };
-    this.#pending.set(id, { approval, action, expiresAtMs, dedupeKey });
+    this.#pending.set(id, { approval, action, createdAtMs: this.#now(), expiresAtMs, dedupeKey });
     if (this.#mood !== "alert") {
       this.#mood = "asking";
       this.#bubbleText = `Confirm: ${summary}?`;
@@ -228,6 +229,53 @@ export class BrainState {
     }
     this.#refreshMoodAfterPending();
     return { ok: true, record };
+  }
+
+  /** Peek a live pending record without consuming it (mobile landing). */
+  pendingRecord(id: string): PendingApprovalRecord | null {
+    this.#prunePending();
+    return this.#pending.get(id) ?? null;
+  }
+
+  listPendingRecords(): readonly PendingApprovalRecord[] {
+    this.#prunePending();
+    return [...this.#pending.values()];
+  }
+
+  /**
+   * Extend a pending approval window (Phase 1.7 mobile escalation: the
+   * human is away from the desktop, so the 60s desktop confirm window
+   * becomes the mobile window once escalated). Only ever extends, and
+   * the gate approval token minted at tap time stays 60s single-use.
+   */
+  extendPendingApproval(id: string, expiresAtMs: number): PendingApproval | null {
+    const record = this.#pending.get(id);
+    if (!record || this.#now() >= record.expiresAtMs) return null;
+    if (expiresAtMs > record.expiresAtMs) {
+      record.expiresAtMs = expiresAtMs;
+      (record.approval as { expires_at: string }).expires_at =
+        new Date(expiresAtMs).toISOString();
+    }
+    return record.approval;
+  }
+
+  /** Dismiss (cancel) a pending approval without executing it. */
+  dismissPendingApproval(
+    id: string,
+  ): { readonly ok: true; readonly record: PendingApprovalRecord } | { readonly ok: false; readonly reason: "unknown" | "expired" } {
+    return this.takePendingApproval(id);
+  }
+
+  /** Append a catch-up brief entry (escalation / mobile approve/dismiss). */
+  addBriefEntry(severity: OfflineBriefEntry["severity"], summary: string): OfflineBriefEntry {
+    const entry: OfflineBriefEntry = {
+      severity,
+      summary: summary.slice(0, MAX_SUMMARY_CHARS),
+      created_at: new Date(this.#now()).toISOString(),
+    };
+    this.#brief = [...this.#brief, entry].slice(-MAX_BRIEF_ENTRIES);
+    this.#persist();
+    return entry;
   }
 
   /**
