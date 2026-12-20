@@ -10,7 +10,7 @@
  *      GEMINI_MODEL / GEMINI_ALLOW_PRIVATE_BASE / GUARDKO_REQUIRE_LLM
  *      for the chat LLM router, VPS_AGENT_TOKEN (dedicated daemon
  *      poll/result token, falls back to BRAIN_API_TOKEN),
- *      VPS_COMMAND_WAIT_MS, SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
+ *      VPS_COMMAND_WAIT_MS, GUARDKO_CORS_ORIGINS (extra exact CORS origins; Tauri + loopback always allowed), SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
  *      (optional Postgres mirror for audit/brief/chat; local JSONL/JSON
  *      stays the default and audit remains fail-closed).
  *      Fails fast when
@@ -31,6 +31,7 @@ import { VpsCommandBus } from "./vpsCommands.js";
 import { createDefaultVpsBus } from "./vpsHttp.js";
 import { EventBus } from "./eventBus.js";
 import { supabaseFromEnv } from "./supabaseStore.js";
+import { corsOriginsFromEnv } from "./cors.js";
 
 export type EnvBrainGateway = BrainGateway & {
   /** Present only when Supabase is configured; resolves after hydration. */
@@ -125,6 +126,7 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     readAudit: (limit) => fileAuditLog.readRecent(limit),
     whatsapp,
     llm,
+    corsOrigins: corsOriginsFromEnv(env),
     mobileLinkSecret: env.MOBILE_LINK_SECRET ?? approvalSecret,
     pwaDir,
     ...(publicBaseUrl ? { publicBaseUrl } : {}),

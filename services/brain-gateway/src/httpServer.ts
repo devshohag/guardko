@@ -32,6 +32,7 @@ import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
 import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
 import { VpsCommandBus } from "./vpsCommands.js";
+import { createCorsPolicy } from "./cors.js";
 import { createDefaultVpsBus, handleVpsHttp, isVpsCommandPath } from "./vpsHttp.js";
 
 export interface BrainGatewayOptions {
@@ -71,6 +72,9 @@ export interface BrainGatewayOptions {
   readonly vpsAgentToken?: string;
   /** Shared command bus (same instance the connector registry uses). */
   readonly vpsCommands?: VpsCommandBus;
+  /** Extra exact CORS origins (GUARDKO_CORS_ORIGINS); Tauri webview
+   *  and loopback dev origins are always allowed. */
+  readonly corsOrigins?: readonly string[];
   /** Audit append for daemon results (never logs output/tokens). */
   readonly appendAudit?: (entry: AuditEntry) => void | Promise<void>;
 }
@@ -129,6 +133,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     ...(options.appendAudit ? { appendAudit: options.appendAudit } : {}),
   });
   const llm = options.llm ?? new GeminiLlmRouter();
+  const cors = createCorsPolicy(options.corsOrigins ?? []);
   const sweepTimer = setInterval(() => { void escalation.sweep(); }, 5_000);
   sweepTimer.unref();
 
@@ -324,6 +329,10 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
   }
 
   const server = createServer((req, res) => {
+    // CORS on every route (incl. errors, SSE stream, mobile/PWA):
+    // headers stamped before routing survive writeHead in handlers.
+    cors.apply(req, res);
+    if (cors.handlePreflight(req, res)) return;
     handle(req, res).catch(() => {
       if (!res.headersSent) sendError(res, 500, "internal error");
       else res.end();
