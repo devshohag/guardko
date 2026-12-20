@@ -5,7 +5,7 @@
  * approval for the human Confirm card and never auto-approve.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { V1_TOOLS } from "@guardko/contracts";
+import { ALL_TOOLS } from "@guardko/contracts";
 import type { EventBus } from "./eventBus.js";
 import { sendError, sendJson } from "./httpUtil.js";
 import type { GeminiLlmRouter } from "./llmGemini.js";
@@ -158,7 +158,7 @@ export function createChatHandler(
       history,
       message,
       executeTool: async (toolId, params) => {
-        const tool = V1_TOOLS.find((t) => t.id === toolId);
+        const tool = ALL_TOOLS.find((t) => t.id === toolId);
         const { body } = await deps.executeViaGate({
           tool_id: toolId,
           risk_tier: tool?.risk,

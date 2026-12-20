@@ -4,12 +4,12 @@
  * product connectors. Every tool execution goes through
  * KellaGate.execute(); the connector registry runs only on gate ALLOW.
  */
-import { V1_TOOLS } from "@guardko/contracts";
+import { ALL_TOOLS } from "@guardko/contracts";
 
 export const BRAIN_GATEWAY = Object.freeze({
   phase: "1.8",
   status: "brain-gateway-api",
-  toolCount: V1_TOOLS.length,
+  toolCount: ALL_TOOLS.length,
 });
 
 export { KellaGate, type ApprovalRequestResult, type GateResult, type ToolExecutor } from "./kellaGate.js";

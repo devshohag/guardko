@@ -2,7 +2,7 @@
  * Gemini LLM router for POST /v1/chat.
  *
  * The model only ever *proposes* tool calls. Every functionCall is
- * validated against the locked 12-tool catalog and executed through the
+ * validated against the tool catalog (12 V1 + Phase 2 assistant) and executed through the
  * caller's KellaGate path (the same one /v1/execute uses): SILENT/LOGGED
  * run, CONFIRMED registers a pending approval and returns
  * needs_approval to the model — the LLM can never approve its own call.
@@ -13,7 +13,7 @@
  * GUARDKO_REQUIRE_LLM=1 fails startup. The key travels only in the
  * x-goog-api-key header: never in the URL, logs, or error text.
  */
-import { V1_TOOLS, getTool } from "@guardko/contracts";
+import { ALL_TOOLS, getTool } from "@guardko/contracts";
 import {
   isPrivateOrNonPublicHost,
   validateConnectorBaseUrl,
@@ -51,7 +51,7 @@ const SYSTEM_PROMPT = [
   "You are Guardko, the user's friendly companion fox who also helps with security/VPS ops when asked.",
   "Chat naturally first: greetings, small talk and general questions get a warm, human reply — do NOT steer every message to security, VPS, threats or your capabilities, and never repeat a security pitch.",
   "Only discuss security/VPS/tools when the user asks about them or a real alert needs it.",
-  "Reply in the user's language: Bangla script for Bangla, Banglish (Latin script) for Banglish, English for English, matching how they wrote.",
+  "Reply in the user's language, matching how they wrote: English for English (first-class, never force another language), Bangla script for Bangla, Banglish (Latin script) for Banglish, and the same language for any other language. For email/client drafts, use polished professional English unless asked otherwise.",
   "Be concise: 1-3 short sentences unless the user asks for detail.",
   "Use the provided tools to check real status or act; never invent metrics, threats, or results.",
   "A tool response with success:false / executed:false means it did NOT happen (e.g. connector not configured) even if decision is ALLOW — say so plainly, never claim success.",
@@ -100,11 +100,11 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Gemini function declarations for exactly the locked 12 tools. */
+/** Gemini function declarations for all catalog tools. */
 export function geminiFunctionDeclarations(): JsonRecord[] {
-  return V1_TOOLS.map((tool) => {
+  return ALL_TOOLS.map((tool) => {
     const properties: JsonRecord = {};
-    for (const param of tool.requiredParams) {
+    for (const param of [...tool.requiredParams, ...(tool.optionalParams ?? [])]) {
       properties[param] = param === "operation"
         ? { type: "STRING", enum: ["backup", "update"], description: "backup or update" }
         : { type: "STRING", description: `${param} for ${tool.id}` };
@@ -332,6 +332,46 @@ export class GeminiLlmRouter {
     const response = await executeTool(tool.id, params);
     const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
     return { decision, response: { ...response } };
+  }
+
+  /**
+   * Whisper-style cloud transcription via Gemini audio (existing key,
+   * zero PC load). Language auto-detected (Bangla/English/any);
+   * optional hint only. Local whisper.cpp is a later option, not default.
+   */
+  async transcribe(input: {
+    readonly audioBase64: string; readonly mimeType: string;
+    readonly languageHint?: string;
+  }): Promise<{ text: string; language: string; mock: boolean }> {
+    if (this.mock) {
+      return { text: "", language: "unknown", mock: true };
+    }
+    const hint = input.languageHint && /^[A-Za-z-]{2,12}$/.test(input.languageHint)
+      ? ` The speaker likely uses ${input.languageHint}, but auto-detect anyway.` : "";
+    const { parts } = await generateGeminiContent({
+      baseUrl: this.#baseUrl, model: this.model, apiKey: this.#apiKey,
+      timeoutMs: this.#timeoutMs, fetchImpl: this.#fetchImpl,
+      systemPrompt: "You are a speech transcription engine. Transcribe verbatim " +
+        "in the spoken language (English, Bangla, Banglish, or any other). " +
+        "Never translate, never answer, never add commentary." + hint +
+        ' Reply with ONLY JSON: {"text":"<transcript>","language":"<BCP-47 code>"}',
+      contents: [{ role: "user", parts: [
+        { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
+        { text: "Transcribe this audio." },
+      ] }],
+      functionDeclarations: [],
+    });
+    const raw = parts.map((x) => typeof x.text === "string" ? x.text : "").join("").trim();
+    try {
+      const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()) as
+        { text?: unknown; language?: unknown };
+      return {
+        text: String(parsed.text ?? "").slice(0, 8000),
+        language: String(parsed.language ?? "unknown").slice(0, 20), mock: false,
+      };
+    } catch {
+      return { text: raw.slice(0, 8000), language: "unknown", mock: false };
+    }
   }
 
   async #generate(

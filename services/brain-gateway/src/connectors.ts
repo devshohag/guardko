@@ -33,6 +33,7 @@ import {
   type VpsCommandQueue, type VpsQueuedCommand,
 } from "./vpsCommands.js";
 import { vpsServiceDenial } from "./vpsAllowlist.js";
+import { PersonalAssistant, personalAssistantFromEnv } from "./personalAssistant.js";
 
 export type { VpsCommandQueue, VpsQueuedCommand } from "./vpsCommands.js";
 
@@ -89,6 +90,8 @@ export interface ConnectorRegistryOptions {
   /** How long a vps.* caller waits for the daemon result (default 20s;
    *  restart waits up to 50s, inside the 60s approval-token window). */
   readonly vpsWaitMs?: number;
+  /** Phase 2 personal assistant (mail/jobs/report). */
+  readonly personalAssistant?: PersonalAssistant;
 }
 
 type ProductSource = "kella" | "wp" | "mailmon";
@@ -199,6 +202,7 @@ export class ConnectorRegistry {
   readonly #newIdempotencyKey: () => string;
   readonly #now: () => Date;
   readonly #vpsQueue: VpsCommandQueue | undefined;
+  readonly #assistant: PersonalAssistant;
   readonly #vpsWaitMs: number;
 
   constructor(options: ConnectorRegistryOptions = {}) {
@@ -212,6 +216,14 @@ export class ConnectorRegistry {
     this.#newIdempotencyKey = options.newIdempotencyKey ?? (() => randomUUID());
     this.#now = options.now ?? (() => new Date());
     this.#vpsQueue = options.vpsQueue;
+    this.#assistant = options.personalAssistant ?? new PersonalAssistant({
+      mockAll: this.#mockAll, failClosedUnconfigured: this.#failClosedUnconfigured,
+    });
+    this.#assistant.setSecuritySummary(async () => {
+      const r = await this.execute({ tool_id: "kella.get_active_threats",
+        risk_tier: "SILENT", params: {} });
+      return { mock: r.mock, data: r.ok ? r.data : { error: r.error?.code } };
+    });
     this.#vpsWaitMs = options.vpsWaitMs ?? 20_000;
     if (!Number.isFinite(this.#vpsWaitMs) || this.#vpsWaitMs < 1 || this.#vpsWaitMs > 55_000) {
       throw new Error("vpsWaitMs must be finite within 1..55000");
@@ -269,9 +281,11 @@ export class ConnectorRegistry {
       wp: mode("wp"),
       mailmon: mode("mailmon"),
       vps: this.#mockAll ? "mock" : this.#vpsQueue ? "polling" : "not_connected",
+      ...this.#assistant.describe(),
     };
   }
 
+  get assistant(): PersonalAssistant { return this.#assistant; }
   /** Mode summary for character state / client status honesty. */
   modeSummary(): ConnectorModeSummary {
     return connectorModeSummary(this.describe());
@@ -287,6 +301,13 @@ export class ConnectorRegistry {
         `unknown tool ${action.tool_id}`, null, false);
     }
     if (tool.source === "vps") return this.#executeVps(action);
+    if (tool.source === "mail" || tool.source === "jobs" || tool.source === "assistant") {
+      const r = await this.#assistant.execute(action);
+      return r.ok
+        ? { ok: true, tool_id: action.tool_id, source: tool.source, mock: r.mock, data: r.data }
+        : this.#error(action, tool.source, r.mock, r.error?.code ?? "assistant_error",
+            r.error?.message ?? "assistant tool failed", null, false);
+    }
     const source = tool.source as ProductSource;
     const client = this.#clients[source];
     if (this.#mockAll) {
@@ -484,6 +505,12 @@ export function connectorRegistryFromEnv(
       );
     }
     options[source] = { baseUrl: url, token };
+  }
+  if (!options.personalAssistant) {
+    options.personalAssistant = personalAssistantFromEnv(env, {
+      mockAll: options.mockAll ?? false,
+      failClosedUnconfigured: options.failClosedUnconfigured ?? false,
+    });
   }
   return new ConnectorRegistry(options);
 }
