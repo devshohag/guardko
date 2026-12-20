@@ -26,6 +26,7 @@ import type { AuditEntry, AuditLog, GateDecisionKind } from "./auditLog.js";
 import { redactSensitive, safeErrorMessage } from "./redact.js";
 import { sanitizeParams } from "./sanitize.js";
 import { vpsServiceDenial } from "./vpsAllowlist.js";
+import { blockIpDenial } from "./ipGuard.js";
 
 export interface GateResult<T> {
   readonly decision: GateDecisionKind;
@@ -229,20 +230,33 @@ export class KellaGate {
       return this.#deny(tool.id, tool.risk, "approval_token already used or expired during audit (replay denied)", snapshot, action.params);
     }
 
+    // Completion entry after the outcome (Batch C): every ALLOW is
+    // paired with a COMPLETED entry recording success/failure, so
+    // the audit chain proves not just permission but result. A
+    // completion-append failure cannot un-run the action; it is
+    // surfaced as audit_error, never swallowed.
+    const startedAtMs = this.#now();
     try {
       const result = await executor(action);
+      const completionError = await this.#audit(
+        tool, "COMPLETED",
+        `execution completed in ${Math.max(0, this.#now() - startedAtMs)}ms`,
+        action.params);
+      const surfacedAuditError = completionError ?? auditError;
       return {
         decision: "ALLOW",
         reason: `${tool.risk} action executed`,
         tool_id: tool.id,
         risk_tier: tool.risk,
         result,
-        ...(auditError ? { audit_error: auditError } : {}),
+        ...(surfacedAuditError ? { audit_error: surfacedAuditError } : {}),
       };
     } catch (error) {
       const message = this.#redact(safeErrorMessage(error), action.approval_token);
       const executionAuditError = await this.#audit(
-        tool, "ALLOW", `execution error: ${message}`, action.params);
+        tool, "COMPLETED",
+        `execution failed after ${Math.max(0, this.#now() - startedAtMs)}ms: ${message}`,
+        action.params);
       const surfacedAuditError = executionAuditError ?? auditError;
       return {
         decision: "ALLOW",
@@ -334,6 +348,13 @@ export class KellaGate {
     const vpsDenial = vpsServiceDenial(tool.id, validated.value.params);
     if (vpsDenial) {
       return { ok: false, reason: `blocked: ${vpsDenial}` };
+    }
+    // kella.block_ip guardrail: non-public addresses (loopback,
+    // private, reserved, link-local, multicast, unspecified) are
+    // instant DENY — never NEEDS_APPROVAL, never token-issued.
+    const ipDenial = blockIpDenial(tool.id, validated.value.params);
+    if (ipDenial) {
+      return { ok: false, reason: `blocked: ${ipDenial}` };
     }
     const action: ActionContract =
       options.allowMissingToken && missingToken

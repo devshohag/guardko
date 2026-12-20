@@ -73,12 +73,12 @@ describe("escalation triggers", () => {
     const { gateway, base, whatsapp } = await startGateway({ nowRef });
     try {
       await req(base, "/v1/desktop/heartbeat", { method: "POST", body: {} });
-      const online = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.1") });
+      const online = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.1") });
       assert.equal(online.json.escalation.dispatched, false);
       assert.equal(whatsapp.sends.length, 0);
 
       nowRef.now += 31_000; // desktop offline; first pending also past ack timeout
-      const offline = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.2") });
+      const offline = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.2") });
       assert.equal(offline.json.escalation.reason, "queued"); // background dispatch
       await gateway.escalation.flushDispatches();
       assert.equal(whatsapp.sends.length, 1);
@@ -111,7 +111,7 @@ describe("escalation triggers", () => {
 
       const critical = await req(base, "/v1/events/ingest", { method: "POST", body: {
         source: "kella", severity: "critical", summary: "SSH brute force",
-        suggested_tool_id: "kella.block_ip", suggested_params: { ip: "198.51.100.9" },
+        suggested_tool_id: "kella.block_ip", suggested_params: { ip: "185.199.109.9" },
       } });
       assert.equal(critical.json.escalation.reason, "queued");
       await gateway.escalation.flushDispatches();
@@ -121,7 +121,7 @@ describe("escalation triggers", () => {
       // duplicate critical deduped by pending/fingerprint path
       const again = await req(base, "/v1/events/ingest", { method: "POST", body: {
         source: "kella", severity: "critical", summary: "SSH brute force",
-        suggested_tool_id: "kella.block_ip", suggested_params: { ip: "198.51.100.9" },
+        suggested_tool_id: "kella.block_ip", suggested_params: { ip: "185.199.109.9" },
       } });
       assert.equal(again.json.escalation.dispatched, false);
       assert.equal(whatsapp.sends.length, 1);
@@ -133,7 +133,7 @@ describe("escalation triggers", () => {
     const { gateway, base, whatsapp } = await startGateway({ nowRef });
     try {
       await req(base, "/v1/desktop/heartbeat", { method: "POST", body: {} });
-      await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.3") });
+      await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.3") });
       assert.equal(await gateway.escalation.sweep(), 0); // within ack window, online
       nowRef.now += 21_000;
       await req(base, "/v1/desktop/heartbeat", { method: "POST", body: {} }); // still online
@@ -149,7 +149,7 @@ describe("signed mobile links", () => {
     const nowRef = { now: 1_700_000_000_000 };
     const { gateway, base, whatsapp, executed } = await startGateway({ nowRef });
     try {
-      await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.4") });
+      await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.4") });
       await gateway.escalation.flushDispatches();
       const approveUrl = new URL(whatsapp.sends[0].approveUrl);
       const token = approveUrl.searchParams.get("token");
@@ -185,7 +185,7 @@ describe("signed mobile links", () => {
     const nowRef = { now: 1_700_000_000_000 };
     const { gateway, base, whatsapp, executed } = await startGateway({ nowRef });
     try {
-      const first = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.5") });
+      const first = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.5") });
       await gateway.escalation.flushDispatches();
       const dismissToken = new URL(whatsapp.sends[0].dismissUrl).searchParams.get("token");
       const dismissed = await req(base, "/mobile/confirm", { method: "POST", token: null,
@@ -195,13 +195,13 @@ describe("signed mobile links", () => {
       assert.equal((await req(base, `/v1/approve/${first.json.pending_approval.id}`,
         { method: "POST", body: {} })).status, 404);
 
-      const second = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.6") });
+      const second = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.6") });
       const bearerDismiss = await req(base, `/v1/dismiss/${second.json.pending_approval.id}`,
         { method: "POST", body: {} });
       assert.equal(bearerDismiss.status, 200);
       assert.equal(bearerDismiss.json.dismissed, true);
 
-      await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.7") });
+      await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.7") });
       await gateway.escalation.flushDispatches();
       const expiring = new URL(whatsapp.sends.at(-1).approveUrl).searchParams.get("token");
       nowRef.now += 11 * 60_000; // beyond mobile window

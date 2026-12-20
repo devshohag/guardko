@@ -60,6 +60,46 @@ instantly at the Kella gate (audited `DENY`, before any pending
 approval, queueing, or daemon wait); the Go daemon re-checks the same
 allowlist before any `systemctl`/`journalctl` call.
 
+## Proactive status polling (optional, default OFF)
+
+**Kella is the source of truth for threat detection.** Guardko does
+not detect threats and adds no detection logic. With
+`GUARDKO_PROACTIVE_CHECKS=1` the Brain only polls the *existing*
+SILENT status tools of configured/live connectors through the Kella
+policy gate (`kella.get_active_threats`, `kella.audit_log_summary`,
+`wp.site_health_check` for `GUARDKO_PROACTIVE_WP_SITE_IDS`,
+`mailmon.mail_queue_status`, `mailmon.check_blacklist_dns` for
+`GUARDKO_PROACTIVE_MAILMON_DOMAINS`) and briefs/alerts on what those
+systems report. Mock or `not_configured` connectors are skipped
+(logged once), never briefed as real status. Interval:
+`GUARDKO_PROACTIVE_INTERVAL_MS` (default 300000, bounds
+60000–86400000). Results are deduplicated by fingerprint — a
+brief/event fires only on a status change (or first warn/critical
+observation; an info baseline is silent) — and a capped history ring
+(200 entries) persists at `proactive-history.json` beside
+`BRAIN_STATE_PATH` (override `GUARDKO_PROACTIVE_HISTORY_PATH`), so a
+restart does not re-brief unchanged status. Critical findings also
+go through the existing offline escalation. No new tools: the locked
+12-tool catalog is unchanged.
+
+## Run the Brain
+
+```sh
+cp .env.example .env   # fill in BRAIN_API_TOKEN, KELLA_APPROVAL_SECRET, ...
+npm install
+npm start              # builds, then runs the Brain Gateway
+curl http://127.0.0.1:8787/health
+```
+
+The Brain loads `.env` from the working directory (else the repo
+root; `$GUARDKO_ENV_FILE` overrides the path) but never overrides
+variables already set in the real environment. Alternatives:
+`docker compose up -d --build` (see `docker-compose.yml`; loopback
+port, state/audit in a named volume) or the hardened systemd unit
+example in `deploy/guardko-brain.service`. Front either with a TLS
+reverse proxy for public access. See `CHANGELOG.md` for releases;
+licensed under MIT (`LICENSE`).
+
 ## Develop
 
 ```sh

@@ -8,13 +8,14 @@ import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang } from "./logic/voice.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
-import { resolveMood, MOOD_META, normalizeCharacterState } from "./logic/stateMachine.mjs";
+import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
+import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
 const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto" },
-  settingsValid: false, approvingId: null, character: normalizeCharacterState(null),
+  settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
   abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
@@ -61,9 +62,21 @@ function render() {
   $("wave").hidden = !state.listening;
   const idleCard = $("idle-card"); idleCard.hidden = mood !== "idle" || pending.length > 0;
   $("idle-mood").textContent = MOOD_META[mood].label;
-  $("idle-line1").textContent = state.connected ? "All Systems Protected" : "Brain disconnected";
-  $("idle-line2").textContent = state.connected ? "Online • Ready" : "Offline • Retrying";
-  idleCard.querySelector(".status-row:last-child").classList.toggle("off", !state.connected);
+  // Honest status: "All Systems Protected" only when connected AND
+  // every Brain connector reports live; mock/setup/offline say so.
+  const protection = protectionStatus({
+    connected: state.connected, connectors: state.character.connectors,
+  });
+  $("idle-line1").textContent = protection.line1;
+  $("idle-line2").textContent = protection.line2;
+  const rowClass = protection.level === "protected" ? "ok"
+    : protection.level === "offline" ? "off" : "warn";
+  for (const row of idleCard.querySelectorAll(".status-row")) {
+    row.classList.remove("ok", "warn", "off");
+    row.classList.add(rowClass);
+  }
+  idleCard.querySelector(".check").textContent =
+    protection.level === "protected" ? "✓" : protection.level === "offline" ? "✕" : "!";
   const badgeCount = pending.length + state.character.offline_brief.length;
   $("badge").hidden = badgeCount === 0; $("badge").textContent = String(badgeCount);
   const bubble = $("bubble");
@@ -122,11 +135,7 @@ function renderConfirm(pending) {
   approve.onclick = () => approvePending(pending.id);
   const dismiss = document.createElement("button");
   dismiss.className = "dismiss"; dismiss.textContent = "Cancel";
-  dismiss.onclick = () => { // local dismiss only; no server cancel endpoint yet
-    if (state.approvingId) return; // any approval in flight locks all cards
-    state.dismissed.add(pending.id); render();
-    setStatus("Dismissed locally. It expires on Brain within 60s.");
-  };
+  dismiss.onclick = () => cancelPending(pending.id);
   const actions = document.createElement("div"); actions.className = "actions";
   actions.append(approve, dismiss);
   el.append(icon, title, reason, bar, label, actions);
@@ -137,7 +146,9 @@ function renderConfirm(pending) {
     confirmRefs.label.textContent = `${left}s left`;
     confirmRefs.fill.style.width = `${Math.round(fractionLeft(confirmRefs.expiresAt, Date.now()) * 100)}%`;
     updateConfirmButtons();
-    if (left <= 0 && state.approvingId !== pending.id) { clearInterval(confirmTimer); refreshState(); }
+    if (left <= 0 && state.approvingId !== pending.id && state.dismissingId !== pending.id) {
+      clearInterval(confirmTimer); refreshState();
+    }
   };
   tick(); confirmTimer = setInterval(tick, 250);
   if ($("drawer").hidden) openDrawer(); // a Confirm Card must be seen
@@ -145,12 +156,14 @@ function renderConfirm(pending) {
 function updateConfirmButtons() {
   if (!confirmRefs) return;
   const s = confirmButtonState({
-    approvingId: state.approvingId, pendingId: confirmRenderedId,
+    approvingId: state.approvingId, dismissingId: state.dismissingId,
+    pendingId: confirmRenderedId,
     expiresAt: confirmRefs.expiresAt, now: Date.now(),
   });
   confirmRefs.approve.disabled = s.approveDisabled;
   confirmRefs.dismiss.disabled = s.dismissDisabled;
   confirmRefs.approve.textContent = s.approveLabel;
+  confirmRefs.dismiss.textContent = s.dismissLabel;
 }
 function renderChat() {
   const el = $("chat");
@@ -224,7 +237,7 @@ function onStreamEvent({ event, data }) {
 function persistChat() { localStorage.setItem("guardko-chat", JSON.stringify(state.chat)); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function approvePending(id) {
-  if (state.approvingId) return; // in-flight guard: one Confirm at a time
+  if (state.approvingId || state.dismissingId) return; // one Confirm/Cancel at a time
   try { assertSettingsValid(state.settingsValid); } catch (err) { showError(err); return; }
   state.approvingId = id; state.working = true; render();
   const op = state.ops.begin("approve");
@@ -238,6 +251,25 @@ async function approvePending(id) {
   } finally {
     op.done(); state.approvingId = null; state.working = false;
   }
+  await refreshState();
+}
+async function cancelPending(id) {
+  if (state.approvingId || state.dismissingId) return; // in-flight locks all cards
+  try { assertSettingsValid(state.settingsValid); } catch (err) { showError(err); return; }
+  state.dismissingId = id; render();
+  const op = state.ops.begin("dismiss");
+  // Authenticated POST /v1/dismiss/:id via the brain client (Bearer
+  // token, settings guard, redirect=error). Local hide is only the
+  // failure fallback, with the honest message from dismissPending.
+  const result = await dismissPending({
+    send: () => brainFetch(`/v1/dismiss/${encodeURIComponent(id)}`,
+      { method: "POST", body: {}, signal: op.signal }),
+    isAbortError,
+  });
+  op.done(); state.dismissingId = null;
+  if (result.outcome === "dismissed" || result.localHide) state.dismissed.add(id);
+  if (op.isCurrent() || result.localHide) setStatus(result.message);
+  render();
   await refreshState();
 }
 async function sendChat(text) {

@@ -7,6 +7,11 @@
  * /app/* (mobile PWA). Auth: Bearer BRAIN_API_TOKEN on all /v1/*
  * (dedicated VPS_AGENT_TOKEN only on vps command routes), strict
  * format, timing-safe, failed-auth rate-limited; no query tokens.
+ * Batch C: secrets pairwise distinct (mobile link secret never
+ * defaults to another secret), general per-IP+global rate limits on
+ * execute/events/heartbeat/stream (+chat), GUARDKO_TRUST_PROXY
+ * X-Forwarded-For first-hop client IP, server header/request
+ * timeouts + maxConnections.
  * Execution only via KellaGate + connector executor; chat LLM tool
  * calls use the same gate path, CONFIRMED never auto-approves.
  */
@@ -16,7 +21,9 @@ import {
   V1_TOOLS,
   validateEventContract,
   type ActionContract,
+  type ConnectorModeSummary,
 } from "@guardko/contracts";
+import { connectorModeSummary } from "./connectors.js";
 import type { AuditEntry, AuditLog } from "./auditLog.js";
 import { AuthFailureRateLimiter, type AuthRateLimitOptions } from "./authRateLimit.js";
 import { EventBus } from "./eventBus.js";
@@ -34,6 +41,12 @@ import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./htt
 import { VpsCommandBus } from "./vpsCommands.js";
 import { createCorsPolicy } from "./cors.js";
 import { createDefaultVpsBus, handleVpsHttp, isVpsCommandPath } from "./vpsHttp.js";
+import { assertDistinctSecrets, ephemeralMobileLinkSecret } from "./secrets.js";
+import {
+  clientIp, RouteRateLimiters,
+  DEFAULT_STREAM_MAX_CONCURRENT_GLOBAL, DEFAULT_STREAM_MAX_CONCURRENT_PER_IP,
+  type RateLimitRoute, type RouteRateLimit,
+} from "./rateLimit.js";
 
 export interface BrainGatewayOptions {
   /** Bearer token for all /v1/* routes. Injected, never hardcoded. */
@@ -53,6 +66,13 @@ export interface BrainGatewayOptions {
    * in production wiring). Defaults to the labelled mock executor.
    */
   readonly executor?: ToolExecutor<unknown>;
+  /**
+   * Connector mode summary for character state (client status
+   * honesty). Defaults to all-mock — true for the default mock
+   * executor, and the safe direction for any unwired executor:
+   * clients must never claim live protection unproven.
+   */
+  readonly connectorModes?: () => ConnectorModeSummary;
   /** Phase 1.7 escalation; default built from options below. */
   readonly escalation?: EscalationService;
   readonly whatsapp?: WhatsAppDispatcher;
@@ -77,7 +97,29 @@ export interface BrainGatewayOptions {
   readonly corsOrigins?: readonly string[];
   /** Audit append for daemon results (never logs output/tokens). */
   readonly appendAudit?: (entry: AuditEntry) => void | Promise<void>;
+  /** Trust X-Forwarded-For first hop for rate-limit IP
+   *  (GUARDKO_TRUST_PROXY=1; only behind a proxy that sets it). */
+  readonly trustProxy?: boolean;
+  /** Per-route rate-limit overrides (per minute, per-IP + global). */
+  readonly rateLimits?: Partial<Record<RateLimitRoute, Partial<RouteRateLimit>>>;
+  /** Concurrent SSE/WebSocket stream caps. */
+  readonly streamMaxConcurrentPerIp?: number;
+  readonly streamMaxConcurrentGlobal?: number;
+  /** node:http server limits (headers/request timeout, connections). */
+  readonly serverLimits?: {
+    readonly headersTimeoutMs?: number;
+    readonly requestTimeoutMs?: number;
+    readonly maxConnections?: number;
+  };
+  /** Warning sink (ephemeral mobile-link secret); default console.warn. */
+  readonly warn?: (message: string) => void;
 }
+
+/** Slow-loris guard: headers must arrive within 10s. */
+export const DEFAULT_HEADERS_TIMEOUT_MS = 10_000;
+/** Whole-request budget; above the 90s chat deadline + VPS waits. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+export const DEFAULT_MAX_CONNECTIONS = 256;
 
 export interface BrainGateway {
   readonly server: Server;
@@ -106,7 +148,54 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     throw new Error("VPS_AGENT_TOKEN must be at least 16 characters without whitespace");
   }
   const vpsTokenHash = options.vpsAgentToken ? sha256(options.vpsAgentToken) : null;
+  if (options.mobileLinkSecret !== undefined &&
+      (options.mobileLinkSecret.trim().length < 16 ||
+        /\s/.test(options.mobileLinkSecret.trim()))) {
+    throw new Error("MOBILE_LINK_SECRET must be at least 16 characters without whitespace");
+  }
+  // Pairwise distinct whenever set (approval secret is checked in
+  // gatewayFromEnv, the only place all four are known together).
+  assertDistinctSecrets([
+    { name: "BRAIN_API_TOKEN", value: options.apiToken },
+    { name: "MOBILE_LINK_SECRET", value: options.mobileLinkSecret },
+    { name: "VPS_AGENT_TOKEN", value: options.vpsAgentToken },
+  ]);
+  const trustProxy = options.trustProxy ?? false;
+  const rateLimiters = new RouteRateLimiters(options.rateLimits ?? {});
+  const streamMaxPerIp = options.streamMaxConcurrentPerIp ??
+    DEFAULT_STREAM_MAX_CONCURRENT_PER_IP;
+  const streamMaxGlobal = options.streamMaxConcurrentGlobal ??
+    DEFAULT_STREAM_MAX_CONCURRENT_GLOBAL;
+  for (const [name, value] of [
+    ["streamMaxConcurrentPerIp", streamMaxPerIp],
+    ["streamMaxConcurrentGlobal", streamMaxGlobal],
+  ] as const) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new Error(`${name} must be a positive integer`);
+    }
+  }
+  const headersTimeoutMs = options.serverLimits?.headersTimeoutMs ??
+    DEFAULT_HEADERS_TIMEOUT_MS;
+  const requestTimeoutMs = options.serverLimits?.requestTimeoutMs ??
+    DEFAULT_REQUEST_TIMEOUT_MS;
+  const maxConnections = options.serverLimits?.maxConnections ??
+    DEFAULT_MAX_CONNECTIONS;
+  if (!Number.isInteger(headersTimeoutMs) || headersTimeoutMs < 1_000 ||
+      !Number.isInteger(requestTimeoutMs) ||
+      requestTimeoutMs <= headersTimeoutMs ||
+      !Number.isInteger(maxConnections) || maxConnections < 1) {
+    throw new Error(
+      "serverLimits require integer headersTimeoutMs >= 1000, " +
+        "requestTimeoutMs > headersTimeoutMs, maxConnections >= 1");
+  }
   const state = options.state ?? new BrainState();
+  if (options.connectorModes) {
+    state.setConnectorModeProvider(options.connectorModes);
+  } else if (!state.hasConnectorModeProvider()) {
+    state.setConnectorModeProvider(() => connectorModeSummary({
+      kella: "mock", wp: "mock", mailmon: "mock", vps: "mock",
+    }));
+  }
   const bus = options.bus ?? new EventBus();
   const maxBody = options.maxBodyBytes ?? DEFAULT_MAX_BODY;
   const streamClosers = new Set<() => void>();
@@ -119,7 +208,9 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
   const escalation = options.escalation ?? new EscalationService({
     state, gate: options.gate, executor: options.executor ?? mockExecutor, bus,
-    linkSecret: options.mobileLinkSecret ?? options.apiToken,
+    // Never reuse the API token: unset means ephemeral + warning.
+    linkSecret: options.mobileLinkSecret?.trim() ??
+      ephemeralMobileLinkSecret(options.warn),
     ...(options.whatsapp ? { whatsapp: options.whatsapp } : {}),
     ...(options.publicBaseUrl ? { publicBaseUrl: options.publicBaseUrl } : {}),
     ...(options.now ? { now: options.now } : {}),
@@ -158,7 +249,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
   function authCheck(
     req: IncomingMessage, allowVpsToken = false,
   ): "ok" | "unauthorized" | "limited" {
-    const ip = req.socket.remoteAddress ?? "unknown";
+    const ip = clientIp(req, trustProxy);
     if (authLimiter.isLimited(ip)) return "limited";
     if (authorized(req, allowVpsToken)) {
       authLimiter.clear(ip);
@@ -166,6 +257,40 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     }
     authLimiter.recordFailure(ip);
     return "unauthorized";
+  }
+
+  /** General route rate limit; sends 429 and returns false when exceeded. */
+  function rateLimitOk(
+    req: IncomingMessage, res: ServerResponse, route: RateLimitRoute,
+  ): boolean {
+    const decision = rateLimiters.tryAcquire(
+      route, clientIp(req, trustProxy), options.now?.() ?? Date.now());
+    if (decision.allowed) return true;
+    sendJson(res, 429, { error: "rate limit exceeded" },
+      { "retry-after": String(decision.retryAfterSeconds) });
+    return false;
+  }
+
+  // Concurrent stream slots (SSE + WebSocket share the budget).
+  const streamCounts = new Map<string, number>();
+  let streamTotal = 0;
+  /** Acquire a stream slot; returns an idempotent release, or null. */
+  function acquireStreamSlot(ip: string): (() => void) | null {
+    const current = streamCounts.get(ip) ?? 0;
+    if (current >= streamMaxPerIp || streamTotal >= streamMaxGlobal) {
+      return null;
+    }
+    streamCounts.set(ip, current + 1);
+    streamTotal++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (streamCounts.get(ip) ?? 1) - 1;
+      if (next <= 0) streamCounts.delete(ip);
+      else streamCounts.set(ip, next);
+      streamTotal = Math.max(0, streamTotal - 1);
+    };
   }
 
   /** Surface a best-effort state-persist failure without failing the mutation. */
@@ -191,6 +316,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
   const handleChat = createChatHandler({
     state, bus, llm, executeViaGate, persistErrorField,
+    clientIp: (req) => clientIp(req, trustProxy),
     ...(options.now ? { now: options.now } : {}),
     ...(options.chatRateLimitPerMinute !== undefined
       ? { rateLimitPerMinute: options.chatRateLimitPerMinute } : {}),
@@ -210,6 +336,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     if (path.startsWith("/mobile/") || path === "/app" || path.startsWith("/app/")) {
       const handled = await handleMobileHttp(
         { escalation, state, readBody: (r) => readRawBody(r, maxBody),
+          clientIp: (r) => clientIp(r, trustProxy),
           ...(options.pwaDir ? { pwaDir: options.pwaDir } : {}) },
         req, res, path, method, url);
       if (handled) return;
@@ -220,6 +347,21 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       return sendJson(res, 429, { error: "too many failed auth attempts" }, { "retry-after": "60" });
     }
     if (auth !== "ok") return sendError(res, 401, "unauthorized");
+
+    // General rate limits (authenticated abuse / cost / connections).
+    // Chat has its own per-IP+global limiter in chatHttp.ts.
+    const rateRoute: RateLimitRoute | null =
+      method === "POST" && (path === "/v1/execute" ||
+        /^\/v1\/(approve|dismiss)\/[^/]+$/.test(path))
+        ? "execute"
+        : method === "POST" && path === "/v1/events/ingest"
+          ? "events"
+          : method === "POST" && path === "/v1/desktop/heartbeat"
+            ? "heartbeat"
+            : method === "GET" && path === "/v1/stream"
+              ? "stream"
+              : null;
+    if (rateRoute && !rateLimitOk(req, res, rateRoute)) return;
 
     if (isVpsCommandPath(path)) {
       await handleVpsHttp(vpsCommands, req, res, path, method, url);
@@ -256,7 +398,16 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 100;
       return sendJson(res, 200, { messages: state.chatHistory(safeLimit) });
     }
-    if (path === "/v1/stream" && method === "GET") return handleSse(req, res, state, bus, streamClosers);
+    if (path === "/v1/stream" && method === "GET") {
+      const release = acquireStreamSlot(clientIp(req, trustProxy));
+      if (!release) {
+        return sendJson(res, 429, { error: "too many concurrent streams" },
+          { "retry-after": "60" });
+      }
+      streamClosers.add(release);
+      req.on("close", () => { streamClosers.delete(release); release(); });
+      return handleSse(req, res, state, bus, streamClosers);
+    }
 
     const approveMatch = /^\/v1\/approve\/([^/]+)$/.exec(path);
     const dismissMatch = /^\/v1\/dismiss\/([^/]+)$/.exec(path);
@@ -339,6 +490,10 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     });
   });
 
+  server.headersTimeout = headersTimeoutMs;
+  server.requestTimeout = requestTimeoutMs;
+  server.maxConnections = maxConnections;
+
   server.on("upgrade", (req, socket, head) => {
     void head;
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -354,14 +509,25 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       socket.destroy();
       return;
     }
+    const streamDecision = rateLimiters.tryAcquire(
+      "stream", clientIp(req, trustProxy), options.now?.() ?? Date.now());
+    const releaseStream = streamDecision.allowed
+      ? acquireStreamSlot(clientIp(req, trustProxy))
+      : null;
+    if (!releaseStream) {
+      socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const connection = acceptWebSocket(req, socket, () => {
       unsubscribe();
       streamClosers.delete(closeConnection);
+      releaseStream();
     });
     const unsubscribe = bus.subscribe((msg) =>
       connection.send(JSON.stringify({ type: msg.type, data: msg.data, ts: msg.ts })),
     );
-    const closeConnection = (): void => connection.close();
+    const closeConnection = (): void => { releaseStream(); connection.close(); };
     streamClosers.add(closeConnection);
     connection.send(
       JSON.stringify({ type: "character", data: state.characterState(), ts: new Date(options.now?.() ?? Date.now()).toISOString() }),

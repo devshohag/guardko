@@ -20,6 +20,61 @@ export const MOOD_META = Object.freeze({
   alert:     { label: "Alert",     dot: "#EF4444", accent: "#EF4444" },
 });
 
+export const CONNECTOR_KEYS = ["kella", "wp", "mailmon", "vps"];
+const CONNECTOR_MODES = ["live", "mock", "not_configured", "polling", "not_connected"];
+
+/**
+ * Normalize the Brain's connector mode summary. Returns null when
+ * absent/malformed (older Brain) — unknown modes must never be
+ * treated as live. The aggregate is recomputed locally from the
+ * per-connector modes, not trusted from the wire.
+ */
+export function normalizeConnectors(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const modes = {};
+  for (const key of CONNECTOR_KEYS) {
+    if (!CONNECTOR_MODES.includes(input[key])) return null;
+    modes[key] = input[key];
+  }
+  const values = Object.values(modes);
+  modes.aggregate = values.some((v) => v === "not_configured" || v === "not_connected")
+    ? "not_configured"
+    : values.some((v) => v === "mock") ? "mock" : "live";
+  return modes;
+}
+
+const connectorDetail = (connectors) =>
+  CONNECTOR_KEYS.map((k) => `${k} ${connectors[k].replaceAll("_", " ")}`).join(" • ");
+
+/**
+ * Honest idle-card status. "All Systems Protected" ONLY when
+ * connected AND every connector is live (VPS polling is its live
+ * mode). Mock data, missing setup, unknown modes, and disconnects
+ * each say so plainly.
+ */
+export function protectionStatus({ connected = false, connectors = null } = {}) {
+  if (!connected) {
+    return { level: "offline", line1: "Brain disconnected", line2: "Offline • Retrying" };
+  }
+  if (!connectors) {
+    return {
+      level: "setup", line1: "Setup needed",
+      line2: "Brain did not report connector modes — update Brain / check setup",
+    };
+  }
+  if (connectors.aggregate === "live") {
+    return { level: "protected", line1: "All Systems Protected", line2: "Online • Ready" };
+  }
+  if (connectors.aggregate === "mock") {
+    return {
+      level: "mock", line1: "Connected (mock data)", line2: connectorDetail(connectors),
+    };
+  }
+  return {
+    level: "setup", line1: "Setup needed", line2: connectorDetail(connectors),
+  };
+}
+
 /** Validate/normalize a CharacterSync payload from Brain (untrusted). */
 export function normalizeCharacterState(input) {
   const o = input && typeof input === "object" ? input : {};
@@ -34,6 +89,7 @@ export function normalizeCharacterState(input) {
     bubble_text: typeof o.bubble_text === "string" ? o.bubble_text.slice(0, 500) : "",
     pending_approvals: pending.slice(0, 20),
     offline_brief: brief.slice(0, 200),
+    connectors: normalizeConnectors(o.connectors),
   };
 }
 function normalizePending(p) {

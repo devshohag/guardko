@@ -95,6 +95,9 @@ export class SupabaseStore implements AuditLog, StateRemoteSink {
       reason: redactSensitive(entry.reason, [this.#key]).slice(0, 2_000),
       params_hash: entry.params_hash,
       param_keys: [...entry.param_keys],
+      // Hash chain (Batch C; requires migration 002).
+      prev_hash: entry.prev_hash ?? null,
+      hash: entry.hash ?? null,
     });
   }
 
@@ -128,7 +131,7 @@ export class SupabaseStore implements AuditLog, StateRemoteSink {
   async readAudit(limit = 50): Promise<AuditEntry[]> {
     const rows = await this.#select(
       "guardko_audit_logs",
-      "ts,tool_id,risk_tier,decision,reason,params_hash,param_keys",
+      "ts,tool_id,risk_tier,decision,reason,params_hash,param_keys,prev_hash,hash",
       limit,
     );
     const entries: AuditEntry[] = [];
@@ -137,7 +140,7 @@ export class SupabaseStore implements AuditLog, StateRemoteSink {
       const decision = boundedText(row.decision, 32);
       const reason = boundedText(row.reason, 2_000);
       if (!ts || !decision || reason === null) continue;
-      if (!["ALLOW", "DENY", "NEEDS_APPROVAL", "APPROVAL_ISSUED"].includes(decision)) continue;
+      if (!["ALLOW", "DENY", "NEEDS_APPROVAL", "APPROVAL_ISSUED", "COMPLETED"].includes(decision)) continue;
       entries.push({
         ts,
         tool_id: boundedText(row.tool_id, 128),
@@ -148,6 +151,9 @@ export class SupabaseStore implements AuditLog, StateRemoteSink {
         param_keys: Array.isArray(row.param_keys)
           ? row.param_keys.filter((k): k is string => typeof k === "string").slice(0, 32)
           : [],
+        prev_hash: boundedText(row.prev_hash, 128),
+        ...(typeof row.hash === "string" && row.hash.length <= 128
+          ? { hash: row.hash } : {}),
       });
     }
     return entries.reverse(); // queried newest-first, returned oldest-first

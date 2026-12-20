@@ -46,5 +46,17 @@ Every action passes through `Kella Policy Gate` before execution:
 - **Event Contract:** `{ source, severity: "info"|"warn"|"critical", summary, suggested_tool_id?, suggested_params? }`
 - **Character Sync Contract:** `{ mood, bubble_text, pending_approvals[], offline_brief[] }`
 
+> **Proactive polling note (Batch D, corrected scope):** Kella itself
+> does threat detection and is the source of truth for it. Guardko
+> must NOT duplicate detection. Proactive behaviour is only OPTIONAL
+> polling of the existing Kella/WP/mailmon status APIs (the existing
+> SILENT tools above, always through the Kella Policy Gate) to
+> summarize/brief/alert via Guardko — default OFF
+> (`GUARDKO_PROACTIVE_CHECKS=1` enables, interval
+> `GUARDKO_PROACTIVE_INTERVAL_MS`). Only configured/live connectors
+> are polled; results are deduplicated (brief/event on change or
+> critical) with a capped persisted history ring. This adds no tools
+> and no detection logic; the 12-tool lock stands.
+
 ## 7. Deferred to V2 (DO NOT BUILD IN V1)
 Email Campaign, Business Email, WhatsApp Marketing, Voice Agent connectors, Learn-Once Zero-Cost Replay compiler, Native Android/iOS apps, 3rd-party MCP marketplace.

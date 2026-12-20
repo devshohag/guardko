@@ -95,6 +95,8 @@ export interface MobileHttpContext {
   readonly state: BrainState;
   readonly pwaDir?: string;
   readonly readBody: (req: IncomingMessage) => Promise<string>;
+  /** Rate-limit client IP (trust-proxy aware; default socket address). */
+  readonly clientIp?: (req: IncomingMessage) => string;
 }
 
 /** Returns true when the request was a mobile/PWA route. */
@@ -102,7 +104,7 @@ export async function handleMobileHttp(
   ctx: MobileHttpContext, req: IncomingMessage, res: ServerResponse,
   path: string, method: string, url: URL,
 ): Promise<boolean> {
-  const ip = req.socket.remoteAddress ?? "unknown";
+  const ip = ctx.clientIp?.(req) ?? req.socket.remoteAddress ?? "unknown";
   const landing = /^\/mobile\/(approve|dismiss)$/.exec(path);
   if (landing) {
     if (method !== "GET") {

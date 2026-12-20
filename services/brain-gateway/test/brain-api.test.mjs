@@ -126,7 +126,7 @@ describe("execute + approve flow", () => {
   test("CONFIRMED -> 202 pending -> approve executes once -> replay denied", async () => {
     const pending = await req("/v1/execute", {
       method: "POST",
-      body: { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.7" } },
+      body: { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.7" } },
     });
     assert.equal(pending.status, 202);
     assert.equal(pending.json.decision, "NEEDS_APPROVAL");

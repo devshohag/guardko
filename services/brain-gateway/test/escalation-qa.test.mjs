@@ -40,7 +40,7 @@ describe("dispatch retry queue", () => {
     const { service, state } = makeService({
       nowRef, whatsapp, dispatch: { retryBaseMs: 5_000, maxAttempts: 5 },
     });
-    const pending = state.addPendingApproval(blockIp("203.0.113.10")).approval;
+    const pending = state.addPendingApproval(blockIp("185.199.108.10")).approval;
     assert.equal((await service.onPendingCreated(pending)).reason, "queued");
     // Concurrent flush/sweep share one processing loop.
     await Promise.all([service.flushDispatches(), service.sweep(), service.flushDispatches()]);
@@ -74,7 +74,7 @@ describe("dispatch retry queue", () => {
     const nowRef = { now: 1_700_000_000_000 };
     const whatsapp = new MockWhatsAppDispatcher();
     const { service, state } = makeService({ nowRef, whatsapp });
-    const pending = state.addPendingApproval(blockIp("203.0.113.11")).approval;
+    const pending = state.addPendingApproval(blockIp("185.199.108.11")).approval;
     await service.onPendingCreated(pending);
     const approved = await service.approveById(pending.id, "api");
     assert.equal(approved.status, 200);
@@ -102,7 +102,7 @@ describe("global escalation budget + coalescing", () => {
     assert.equal(whatsapp.sends.length, 5); // event sub-budget
     assert.equal(service.presence().escalations_queued, 1); // one coalesced job
 
-    const pending = state.addPendingApproval(blockIp("203.0.113.12")).approval;
+    const pending = state.addPendingApproval(blockIp("185.199.108.12")).approval;
     await service.onPendingCreated(pending);
     await service.flushDispatches();
     assert.equal(whatsapp.sends.length, 6); // reserved budget, pending first
@@ -229,7 +229,7 @@ describe("background dispatch + landing CSP + link rate limit", () => {
       const res = await fetch(`${base}/v1/execute`, {
         method: "POST",
         headers: { authorization: `Bearer ${API}`, "content-type": "application/json" },
-        body: JSON.stringify(blockIp("203.0.113.13")),
+        body: JSON.stringify(blockIp("185.199.108.13")),
         signal: AbortSignal.timeout(2_000),
       });
       const json = await res.json();
@@ -248,7 +248,7 @@ describe("background dispatch + landing CSP + link rate limit", () => {
       await fetch(`${base}/v1/execute`, {
         method: "POST",
         headers: { authorization: `Bearer ${API}`, "content-type": "application/json" },
-        body: JSON.stringify(blockIp("203.0.113.14")),
+        body: JSON.stringify(blockIp("185.199.108.14")),
       });
       await gateway.escalation.flushDispatches();
       const token = new URL(whatsapp.sends[0].approveUrl).searchParams.get("token");
@@ -266,7 +266,7 @@ describe("background dispatch + landing CSP + link rate limit", () => {
     const nowRef = { now: 1_700_000_000_000 };
     const whatsapp = new MockWhatsAppDispatcher();
     const { service, state } = makeService({ nowRef, whatsapp });
-    const pending = state.addPendingApproval(blockIp("203.0.113.15")).approval;
+    const pending = state.addPendingApproval(blockIp("185.199.108.15")).approval;
     await service.onPendingCreated(pending);
     await service.flushDispatches();
     const token = new URL(whatsapp.sends[0].approveUrl).searchParams.get("token");
@@ -277,7 +277,7 @@ describe("background dispatch + landing CSP + link rate limit", () => {
       assert.equal(service.verifyLink(token, "approve", true, "1.2.3.4").status, 410);
     }
     // Expired legitimate link: many attempts stay 410, never 429.
-    const pending2 = state.addPendingApproval(blockIp("203.0.113.16")).approval;
+    const pending2 = state.addPendingApproval(blockIp("185.199.108.16")).approval;
     await service.onPendingCreated(pending2);
     await service.flushDispatches();
     const token2 = new URL(whatsapp.sends.at(-1).approveUrl).searchParams.get("token");

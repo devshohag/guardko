@@ -18,8 +18,11 @@
  */
 import {
   CHARACTER_MOODS,
+  CONNECTOR_MODES,
   type ActionContract,
   type CharacterSyncContract,
+  type ConnectorMode,
+  type ConnectorModeSummary,
   type EventContract,
   type EventSeverity,
   type OfflineBriefEntry,
@@ -30,6 +33,11 @@ import { getTool, isToolId, type RiskTier, type ToolDefinition } from "./tools.j
 export type ValidationResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly errors: readonly string[] };
+
+/** Event summary cap (Batch C): longer summaries are rejected, not
+ *  silently truncated, so ingest callers fix their payload. BrainState
+ *  also truncates defensively for direct (non-contract) callers. */
+export const MAX_EVENT_SUMMARY_CHARS = 500;
 
 const RISK_TIERS: readonly RiskTier[] = ["SILENT", "LOGGED", "CONFIRMED", "BLOCKED"];
 const SEVERITIES: readonly EventSeverity[] = ["info", "warn", "critical"];
@@ -173,7 +181,11 @@ export function validateEventContract(input: unknown): ValidationResult<EventCon
   );
 
   if (!isNonEmptyString(input.source)) errors.push("source must be a non-empty string");
-  if (!isNonEmptyString(input.summary)) errors.push("summary must be a non-empty string");
+  if (!isNonEmptyString(input.summary)) {
+    errors.push("summary must be a non-empty string");
+  } else if (input.summary.trim().length > MAX_EVENT_SUMMARY_CHARS) {
+    errors.push(`summary must be at most ${MAX_EVENT_SUMMARY_CHARS} characters`);
+  }
   if (
     typeof input.severity !== "string" ||
     !SEVERITIES.includes(input.severity as EventSeverity)
@@ -219,7 +231,11 @@ export function validateCharacterSyncContract(
 ): ValidationResult<CharacterSyncContract> {
   const errors: string[] = [];
   if (!isRecord(input)) return { ok: false, errors: ["character sync must be an object"] };
-  rejectUnknownKeys(input, ["mood", "bubble_text", "pending_approvals", "offline_brief"], errors);
+  rejectUnknownKeys(
+    input,
+    ["mood", "bubble_text", "pending_approvals", "offline_brief", "connectors"],
+    errors,
+  );
 
   if (
     typeof input.mood !== "string" ||
@@ -289,6 +305,41 @@ export function validateCharacterSyncContract(
     });
   }
 
+  let connectors: ConnectorModeSummary | undefined;
+  if (input.connectors !== undefined) {
+    if (!isRecord(input.connectors)) {
+      errors.push("connectors must be an object");
+    } else {
+      rejectUnknownKeys(
+        input.connectors,
+        ["kella", "wp", "mailmon", "vps", "aggregate"],
+        errors,
+        "connectors.",
+      );
+      const mode = (key: string): ConnectorMode => {
+        const value = (input.connectors as Record<string, unknown>)[key];
+        if (typeof value !== "string" ||
+            !CONNECTOR_MODES.includes(value as ConnectorMode)) {
+          errors.push(`connectors.${key} is invalid: ${String(value)}`);
+          return "not_configured";
+        }
+        return value as ConnectorMode;
+      };
+      const aggregate = input.connectors.aggregate;
+      if (aggregate !== "live" && aggregate !== "mock" &&
+          aggregate !== "not_configured") {
+        errors.push(`connectors.aggregate is invalid: ${String(aggregate)}`);
+      }
+      connectors = {
+        kella: mode("kella"),
+        wp: mode("wp"),
+        mailmon: mode("mailmon"),
+        vps: mode("vps"),
+        aggregate: aggregate as ConnectorModeSummary["aggregate"],
+      };
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -297,6 +348,7 @@ export function validateCharacterSyncContract(
       bubble_text: trimmed(input.bubble_text),
       pending_approvals: pendingApprovals,
       offline_brief: offlineBrief,
+      ...(connectors ? { connectors } : {}),
     },
   };
 }

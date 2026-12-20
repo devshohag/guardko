@@ -21,8 +21,14 @@ and confirm state never split across webviews.
 - **Chat drawer**: history from `GET /v1/chat`, send via `POST /v1/chat`,
   bubbles persist locally (localStorage) and merge/dedupe by id.
 - **Confirm Card**: first pending approval, 60s countdown from server
-  `expires_at`, Confirm → `POST /v1/approve/:id`. Dismiss is local only
-  (no server cancel endpoint yet; it expires on Brain in 60s).
+  `expires_at`, Confirm → `POST /v1/approve/:id`, Cancel →
+  `POST /v1/dismiss/:id` (both Bearer-authenticated). Local hide is
+  only a fallback when Cancel cannot reach Brain, and the UI says so
+  (Brain still holds it until expiry).
+- **Honest status**: the idle card shows "All Systems Protected" only
+  when connected AND every Brain connector reports live in character
+  state (`connectors` summary); otherwise "Connected (mock data)",
+  "Setup needed", or "Brain disconnected", with per-connector modes.
 - **Voice**: Web Speech API recognition (Ctrl+Space global shortcut or
   mic button) into a chat bubble; speech synthesis for replies.
   Voice language setting: Auto / Bangla (bn-BD) / English (en-US); interim speech appends after typed text, finals submit once. **Silent Mode** toggle disables TTS + sounds. WebView2 speech support

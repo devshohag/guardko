@@ -52,7 +52,7 @@ describe("pending approvals: dedupe + cap", () => {
     try {
       let first;
       for (let i = 0; i < 50; i++) {
-        const r = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.9") });
+        const r = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.9") });
         assert.equal(r.status, 202);
         if (!first) first = r.json.pending_approval;
         assert.equal(r.json.pending_approval.id, first.id);
@@ -61,7 +61,7 @@ describe("pending approvals: dedupe + cap", () => {
       }
       const character = await req(base, "/v1/character/state");
       assert.equal(character.json.pending_approvals.length, 1);
-      const distinct = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.10") });
+      const distinct = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.10") });
       assert.notEqual(distinct.json.pending_approval.id, first.id);
     } finally { await gateway.close(); }
   });
@@ -70,13 +70,13 @@ describe("pending approvals: dedupe + cap", () => {
     const state = new BrainState({ maxPendingApprovals: 3 });
     const { gateway, base } = await startGateway({ state });
     try {
-      for (const ip of ["10.0.0.1", "10.0.0.2", "10.0.0.3"]) {
+      for (const ip of ["185.199.108.21", "185.199.108.22", "185.199.108.23"]) {
         assert.equal((await req(base, "/v1/execute", { method: "POST", body: blockIp(ip) })).status, 202);
       }
-      const over = await req(base, "/v1/execute", { method: "POST", body: blockIp("10.0.0.4") });
+      const over = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.24") });
       assert.equal(over.status, 429);
       assert.equal(over.json.pending_approval, null);
-      const dup = await req(base, "/v1/execute", { method: "POST", body: blockIp("10.0.0.1") });
+      const dup = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.21") });
       assert.equal(dup.status, 202);
       assert.equal(dup.json.pending_deduplicated, true);
       assert.equal((await req(base, "/v1/character/state")).json.pending_approvals.length, 3);
@@ -313,7 +313,7 @@ describe("concurrent approve + WS upgrade rate limit (Gemini minors)", () => {
   test("concurrent approve of same pending id -> one 200, one 404", async () => {
     const { gateway, base } = await startGateway();
     try {
-      const pending = await req(base, "/v1/execute", { method: "POST", body: blockIp("203.0.113.77") });
+      const pending = await req(base, "/v1/execute", { method: "POST", body: blockIp("185.199.108.77") });
       assert.equal(pending.status, 202);
       const id = pending.json.pending_approval.id;
       const results = await Promise.all([

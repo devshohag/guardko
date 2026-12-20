@@ -102,7 +102,7 @@ export function createDefaultVpsBus(deps: {
       }
       void Promise.resolve(deps.appendAudit?.({
         ts: new Date(deps.now?.() ?? Date.now()).toISOString(),
-        tool_id: command.tool_id, risk_tier: null, decision: "ALLOW",
+        tool_id: command.tool_id, risk_tier: null, decision: "COMPLETED",
         reason: `vps command ${command.command_id} result ok=${result.ok} agent=${agentId}`,
         params_hash: hashParams(command.params),
         param_keys: Object.keys(command.params).sort(),

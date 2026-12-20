@@ -27,7 +27,12 @@ export function briefCounts(brief) {
   const counts = { critical: 0, warn: 0, info: 0, total: 0 };
   if (!Array.isArray(brief)) return counts;
   for (const entry of brief) {
-    if (entry && counts[entry.severity] !== undefined) counts[entry.severity]++;
+    // Object.hasOwn whitelist: a hostile severity like "__proto__" or
+    // "constructor" must not read/write through the prototype chain.
+    if (entry && typeof entry.severity === "string" &&
+        entry.severity !== "total" && Object.hasOwn(counts, entry.severity)) {
+      counts[entry.severity]++;
+    }
     counts.total++;
   }
   return counts;
@@ -103,6 +108,35 @@ export function validateSettings({ brainUrl, token } = {}) {
   return { ok: errors.length === 0, errors, brainUrl: url ? url.origin + basePath : "" };
 }
 
+const CONNECTOR_KEYS = ["kella", "wp", "mailmon", "vps"];
+const CONNECTOR_MODES = ["live", "mock", "not_configured", "polling", "not_connected"];
+
+/**
+ * Honest protection status from the Brain's connector mode summary.
+ * "All Systems Protected" ONLY when connected AND every connector is
+ * live (VPS polling is its live mode); mock data, missing setup,
+ * unknown modes (older Brain), and disconnects each say so. The
+ * aggregate is recomputed from per-connector modes, not trusted.
+ */
+export function protectionStatus({ connected = false, connectors = null } = {}) {
+  if (!connected) return { level: "offline", text: "Brain disconnected" };
+  const valid = connectors && typeof connectors === "object" &&
+    CONNECTOR_KEYS.every((k) => CONNECTOR_MODES.includes(connectors[k]));
+  if (!valid) {
+    return { level: "setup", text: "Setup needed — Brain did not report connector modes" };
+  }
+  const values = CONNECTOR_KEYS.map((k) => connectors[k]);
+  const detail = CONNECTOR_KEYS
+    .map((k) => `${k} ${connectors[k].replaceAll("_", " ")}`).join(" • ");
+  if (values.every((v) => v === "live" || v === "polling")) {
+    return { level: "protected", text: "All Systems Protected" };
+  }
+  if (values.some((v) => v === "not_configured" || v === "not_connected")) {
+    return { level: "setup", text: `Setup needed — ${detail}` };
+  }
+  return { level: "mock", text: `Connected (mock data) — ${detail}` };
+}
+
 export const MOOD_LABELS = Object.freeze({
   idle: "Idle — watching",
   listening: "Listening",
@@ -110,3 +144,10 @@ export const MOOD_LABELS = Object.freeze({
   asking: "Approval needed",
   alert: "ALERT",
 });
+
+/** Mood label via own-key whitelist; unknown/hostile moods are safe. */
+export function moodLabel(mood) {
+  return typeof mood === "string" && Object.hasOwn(MOOD_LABELS, mood)
+    ? MOOD_LABELS[mood]
+    : "Unknown";
+}

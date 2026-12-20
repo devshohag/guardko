@@ -165,7 +165,7 @@ test("gate fails closed when Supabase audit write fails (LOGGED + CONFIRMED)", a
   assert.match(logged.reason, /fail-closed/);
   assert.equal(executed, 0);
   // Token issuance also fails closed via the async path; sync path refuses.
-  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.9" } };
+  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.9" } };
   const issued = await gate.requestApprovalAsync(blockIp);
   assert.equal(issued.ok, false);
   assert.equal(issued.approval_token, undefined);
@@ -180,7 +180,7 @@ test("gate executes through composite audit when Supabase write succeeds", async
     secret: SECRET,
     auditLog: new CompositeAuditLog([new InMemoryAuditLog(), store]),
   });
-  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.9" } };
+  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.9" } };
   const issued = await gate.requestApprovalAsync(blockIp);
   assert.equal(issued.ok, true);
   let executed = 0;
@@ -251,7 +251,7 @@ test("concurrent same-token execute: in-flight nonce guard, one ALLOW audit", as
     },
   };
   const gate = new KellaGate({ secret: SECRET, auditLog: slowAudit });
-  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.9" } };
+  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.9" } };
   const issued = await gate.requestApprovalAsync(blockIp);
   assert.equal(issued.ok, true);
   entries.length = 0;
@@ -277,7 +277,7 @@ test("audit failure releases nonce reservation; same token retries ok", async ()
     },
   };
   const gate = new KellaGate({ secret: SECRET, auditLog: audit });
-  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.10" } };
+  const blockIp = { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.10" } };
   const issued = await gate.requestApprovalAsync(blockIp);
   assert.equal(issued.ok, true);
   const action = { ...blockIp, approval_token: issued.approval_token };

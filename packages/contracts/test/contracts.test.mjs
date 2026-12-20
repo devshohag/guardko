@@ -159,6 +159,32 @@ describe("validateCharacterSyncContract", () => {
     assert.equal(result.ok, true);
   });
 
+  it("accepts connector mode summary, rejects malformed modes", () => {
+    const base = { mood: "idle", bubble_text: "", pending_approvals: [], offline_brief: [] };
+    const ok = validateCharacterSyncContract({
+      ...base,
+      connectors: { kella: "live", wp: "mock", mailmon: "not_configured", vps: "polling", aggregate: "not_configured" },
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.value.connectors.wp, "mock");
+    // Absent summary stays valid (older Brain); clients treat as unknown.
+    assert.equal(validateCharacterSyncContract(base).ok, true);
+    assert.equal(validateCharacterSyncContract({
+      ...base,
+      connectors: { kella: "live", wp: "live", mailmon: "live", vps: "polling", aggregate: "banana" },
+    }).ok, false);
+    assert.equal(validateCharacterSyncContract({
+      ...base,
+      connectors: { kella: "live", wp: "live", mailmon: "live", aggregate: "live" },
+    }).ok, false);
+    const extra = validateCharacterSyncContract({
+      ...base,
+      connectors: { kella: "live", wp: "live", mailmon: "live", vps: "polling", aggregate: "live", shell: "x" },
+    });
+    assert.equal(extra.ok, false);
+    assert.match(extra.errors.join(" "), /unknown field: connectors\.shell/);
+  });
+
   it("rejects invalid mood and malformed pending approvals", () => {
     assert.equal(
       validateCharacterSyncContract({

@@ -23,7 +23,7 @@ function countingExecutor() {
 }
 
 const blockIp = (extra = {}) => ({
-  tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "203.0.113.7" }, ...extra,
+  tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.108.7" }, ...extra,
 });
 
 describe("SILENT and LOGGED tiers", () => {
@@ -35,7 +35,8 @@ describe("SILENT and LOGGED tiers", () => {
     assert.equal(r.decision, "ALLOW");
     assert.deepEqual(r.result, { done: "vps.metrics" });
     assert.equal(calls.length, 1);
-    assert.equal(auditLog.entries().at(-1).decision, "ALLOW");
+    assert.deepEqual(
+      auditLog.entries().map((e) => e.decision), ["ALLOW", "COMPLETED"]);
   });
 
   test("LOGGED executes and audit entry has params hash, no secrets", async () => {
@@ -61,7 +62,7 @@ describe("SILENT and LOGGED tiers", () => {
       assert.equal((await gate.execute(action, executor)).decision, "ALLOW", action.tool_id);
     }
     const approval = gate.requestApproval({
-      tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "2001:db8::1" },
+      tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "2606:4700:4700::1111" },
     });
     assert.equal(approval.ok, true);
   });
@@ -105,7 +106,7 @@ describe("CONFIRMED tier and approval tokens", () => {
     const { calls, executor } = countingExecutor();
     const { approval_token } = gate.requestApproval(blockIp());
     const r = await gate.execute(
-      { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "198.51.100.9" }, approval_token },
+      { tool_id: "kella.block_ip", risk_tier: "CONFIRMED", params: { ip: "185.199.109.9" }, approval_token },
       executor);
     assert.equal(r.decision, "DENY");
     assert.match(r.reason, /different params/);
@@ -182,7 +183,7 @@ describe("BLOCKED tier: unknown, downgrade, injection", () => {
     const { calls, executor } = countingExecutor();
     const { approval_token } = gate.requestApproval(blockIp());
     const r = await gate.execute(
-      { tool_id: "kella.block_ip", risk_tier: "SILENT", params: { ip: "203.0.113.7" }, approval_token },
+      { tool_id: "kella.block_ip", risk_tier: "SILENT", params: { ip: "185.199.108.7" }, approval_token },
       executor);
     assert.equal(r.decision, "DENY");
     assert.equal(calls.length, 0);
@@ -242,9 +243,8 @@ describe("audit log persistence and fail-closed", () => {
       await gate.execute({ tool_id: "vps.metrics", risk_tier: "SILENT", params: {} }, executor);
       await gate.execute(blockIp(), executor);
       const lines = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-      assert.equal(lines.length, 2);
-      assert.equal(lines[0].decision, "ALLOW");
-      assert.equal(lines[1].decision, "NEEDS_APPROVAL");
+      assert.deepEqual(lines.map((l) => l.decision),
+        ["ALLOW", "COMPLETED", "NEEDS_APPROVAL"]);
       assert.ok(!readFileSync(path, "utf8").includes(SECRET));
     } finally {
       rmSync(dir, { recursive: true, force: true });

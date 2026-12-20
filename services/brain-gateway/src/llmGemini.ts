@@ -21,7 +21,7 @@ import {
 import { strictEnvFlag } from "./envFlag.js";
 import { generateGeminiContent } from "./geminiHttp.js";
 import type { FetchImpl } from "./httpClient.js";
-import { redactSensitive, safeErrorMessage } from "./redact.js";
+import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
 import type { ChatMessage } from "./state.js";
 
 /** Free-tier friendly default (500 RPD); override with GEMINI_MODEL. */
@@ -143,14 +143,24 @@ export function historyToContents(
   return contents as JsonRecord[];
 }
 
-function capToolResult(result: Readonly<Record<string, unknown>>): JsonRecord {
+/**
+ * Redact then cap a tool result before it is sent to Gemini as a
+ * functionResponse (Batch C): connector/daemon output is untrusted
+ * and may echo credentials (Bearer tokens, api keys, password=…);
+ * none of that may leave the Brain to a third-party LLM.
+ */
+function capToolResult(
+  result: Readonly<Record<string, unknown>>,
+  sensitiveValues: readonly (string | undefined | null)[] = [],
+): JsonRecord {
+  const redacted = redactToolResult({ ...result }, sensitiveValues);
   let json: string;
   try {
-    json = JSON.stringify(result) ?? "{}";
+    json = JSON.stringify(redacted) ?? "{}";
   } catch {
     return { error: "tool result was not serializable" };
   }
-  if (json.length <= MAX_TOOL_RESULT_CHARS) return { ...result };
+  if (json.length <= MAX_TOOL_RESULT_CHARS) return redacted;
   return { truncated: true, preview: json.slice(0, MAX_TOOL_RESULT_CHARS) };
 }
 
@@ -265,7 +275,7 @@ export class GeminiLlmRouter {
               name: name.slice(0, 128),
               ...(typeof call.id === "string" && call.id.length <= 128
                 ? { id: call.id } : {}),
-              response: capToolResult(outcome.response),
+              response: capToolResult(outcome.response, [this.#apiKey]),
             },
           });
         }
