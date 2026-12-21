@@ -10,6 +10,7 @@ import { Conversation, SpeakDedupe, withTimeout, isEchoOfReply } from "./logic/c
 import { SpeechSplitter, Resampler16k, PieceBuffer, encodeWav16, hasSpeech, trimSpoken, loudness } from "./logic/micCapture.mjs";
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel, voiceFailure } from "./logic/assistantLoop.mjs";
+import { speakButtonView, speakTurnDecision, speakPhaseLabel } from "./logic/speakMode.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
@@ -76,9 +77,15 @@ function applyAssistantName() {
   const name = normalizeAssistantName(state.settings.assistantName);
   $("assistant-name-label").textContent = name;
   $("chat-input").placeholder = `Type or talk to ${name}...`;
-  $("mic-btn").title = state.settings.talkingMode
-    ? `Talking mode on: say “${name}” to talk, or tap mic. Tap during a chat to end it.`
-    : "Voice call: tap once, just talk — pause to send, talk to interrupt, tap again to end (Ctrl+Space)";
+  renderSpeakButton();
+}
+function renderSpeakButton() {
+  const view = speakButtonView(speakMode, state.settings.voiceLang);
+  const btn = $("mic-btn");
+  btn.textContent = view.label;
+  btn.title = view.title;
+  btn.setAttribute("aria-label", view.ariaLabel);
+  btn.classList.toggle("speaking", speakMode);
 }
 function applyLowPower() { $("app").dataset.lowPower = String(!!state.settings.lowPower); }
 function fillModelControls() {
@@ -545,10 +552,13 @@ let lastReplyAt = null; // null = first turn after wake/manual (directed)
 let voiceTurn = 0; // stale async turns must not overwrite a newer turn
 let voiceFailures = 0; // consecutive failed turns: retry once, then stop (no শুনছি loop)
 let lastReplyText = ""; // echo guard: own TTS heard back != user
+let speakMode = false; // explicit Speak tap: every utterance directed, loop until End
 let micLevel = 0; // last piece loudness (waveform/status)
 const bnUi = () => isBanglaUi(state.settings.voiceLang);
 function convoStatus(phase) {
-  setStatus(phaseLabel(phase, state.settings.voiceLang, state.settings.assistantName));
+  setStatus(speakMode && phase !== "quiet"
+    ? speakPhaseLabel(phase, state.settings.voiceLang)
+    : phaseLabel(phase, state.settings.voiceLang, state.settings.assistantName));
   if (phase === "listening") setLive(liveTranscript.listening());
   else if (phase === "speaking") setLive(liveTranscript.speaking());
   else if (phase === "quiet") setLive(liveTranscript.clear());
@@ -641,7 +651,7 @@ async function beginListeningTurn(statusOverride = "") {
         ? "শুনছি… কিন্তু mic-e awaz khub kom asche — mic-er kache giye jore bolo, ba Windows mic level barau."
         : "Listening… but the mic level is very low — speak closer/louder, or raise the Windows mic level.");
     }
-    if (state.settings.talkingMode && !heardSpeech && peakLevel <= 0.02 &&
+    if (!speakMode && state.settings.talkingMode && !heardSpeech && peakLevel <= 0.02 &&
         Date.now() - turnStart > TALKING_IDLE_MS) {
       // Conversation over: go quiet, wake name listens again.
       clearVad(); pieceHandler = null;
@@ -700,7 +710,21 @@ async function finishTurn(samples) {
 /** One spoken turn: chat -> spoken reply -> listen again.
  *  Stop phrase ("chup" / "that's all") -> quiet wake listening. */
 async function respondToText(text, speech = null) {
-  if (state.settings.talkingMode) {
+  if (speakMode) {
+    // Explicit Speak tap = directed: no wake name, no side-talk
+    // drop, no idle timeout. Stop phrase ends the mode.
+    const decision = speakTurnDecision(text, state.settings.assistantName);
+    if (decision.action === "ignore") return beginListeningTurn();
+    if (decision.action === "end") {
+      convo.next("reply"); convoStatus("speaking");
+      await speak(bnUi() ? "ঠিক আছে, speak mode শেষ করলাম।"
+        : "Okay, ending speak mode.");
+      stopConversation(false);
+      setStatus(speakPhaseLabel("ended", state.settings.voiceLang));
+      return;
+    }
+    text = decision.text;
+  } else if (state.settings.talkingMode) {
     // Side-talk / background chatter is not a command: drop it
     // silently and go back to quiet wake listening.
     const cls = classifyDirectedSpeech(text, state.settings.assistantName, {
@@ -867,7 +891,8 @@ function releaseMic() {
   micStream?.getTracks().forEach((t) => t.stop());
   micStream = null; resampler = null; pieceBuffer = null;
 }
-async function startConversation() {
+async function startConversation(explicitSpeak = false) {
+  if (explicitSpeak) { speakMode = true; renderSpeakButton(); }
   unlockAudio(); stopWakeListener(); lastReplyAt = null;
   if (talking.quiet) talking.next("manual");
   if (!(await ensureMic())) return startWebSpeechCall();
@@ -878,6 +903,7 @@ async function startConversation() {
   else beginListeningTurn();
 }
 function stopConversation(note = true) {
+  const wasSpeak = speakMode; speakMode = false; renderSpeakButton();
   if (!convo.active && !micStream) {
     if (state.settings.talkingMode && !wakeSuppressed) startWakeListener();
     return;
@@ -892,9 +918,11 @@ function stopConversation(note = true) {
   setLive(liveTranscript.clear());
   state.listening = false; $("mic-btn").classList.remove("listening"); render();
   if (talking.talking) talking.next("call-ended");
-  if (note && !state.settings.talkingMode)
-    setStatus(bnUi() ? "Call শেষ। আবার কথা বলতে mic tap করো।"
-      : "Call ended. Tap mic to talk again.");
+  if (note && wasSpeak)
+    setStatus(speakPhaseLabel("ended", state.settings.voiceLang));
+  else if (note && !state.settings.talkingMode)
+    setStatus(bnUi() ? "Call শেষ। আবার কথা বলতে Speak tap করো।"
+      : "Call ended. Tap Speak to talk again.");
   if (state.settings.talkingMode && !wakeSuppressed) {
     if (talking.state === "off") talking.next("enable");
     startWakeListener();
@@ -909,7 +937,7 @@ async function toggleListening() {
     state.settings.silent = false; $("silent").checked = false;
     await saveSettings().catch(() => {});
   }
-  return startConversation();
+  return startConversation(true);
 }
 /** Fallback call loop when mic capture unavailable:
  *  Web Speech final result auto-sends, reply speaks, then listens
@@ -928,7 +956,7 @@ function startWebSpeechCall() {
   let idleTimer = null, restarts = 0;
   const armIdle = () => {
     clearTimeout(idleTimer);
-    if (!state.settings.talkingMode) return;
+    if (speakMode || !state.settings.talkingMode) return;
     idleTimer = setTimeout(() => {
       if (convo.active && convo.state === "listening") {
         talking.next("idle"); stopConversation(false); convoStatus("quiet");
