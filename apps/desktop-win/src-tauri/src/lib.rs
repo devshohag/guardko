@@ -41,6 +41,12 @@ struct Settings {
     provider: String,
     #[serde(default)]
     wizard_done: bool,
+    /// Talking mode: quiet wake-word listening for `assistant_name`,
+    /// human-call conversation, then quiet again. Default off.
+    #[serde(default)]
+    talking_mode: bool,
+    #[serde(default = "default_assistant_name")]
+    assistant_name: String,
     /// Set by get_settings when the stored Brain URL fails validation,
     /// so the frontend opens Settings instead of connecting anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +74,13 @@ fn normalize_provider(raw: &str) -> String {
     match raw { "gemini" | "claude" | "openai" | "groq" | "deepseek" => raw.into(),
         _ => default_provider() }
 }
+fn default_assistant_name() -> String { "Guardko".into() }
+/// Wake name: trimmed, single-spaced, capped; empty -> Guardko.
+fn normalize_assistant_name(raw: &str) -> String {
+    let name: String = raw.split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().take(32).collect();
+    if name.is_empty() { default_assistant_name() } else { name }
+}
 fn default_voice_lang() -> String {
     "auto".into()
 }
@@ -85,6 +98,8 @@ impl Default for Settings {
             pc_mode: default_pc_mode(),
             provider: default_provider(),
             wizard_done: false,
+            talking_mode: false,
+            assistant_name: default_assistant_name(),
             settings_error: None,
             window_x: None,
             window_y: None,
@@ -259,6 +274,7 @@ fn get_settings(app: AppHandle) -> Settings {
         settings.pc_mode = default_pc_mode();
     }
     settings.provider = normalize_provider(&settings.provider);
+    settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
     settings
 }
 
@@ -277,6 +293,7 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     if normalize_provider(&settings.provider) != settings.provider {
         return Err("provider must be gemini, claude, openai, groq, or deepseek".into());
     }
+    settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
     settings.settings_error = None;
     let path = settings_path(&app)?;
     // Shared settings mutex: hold across the whole read-modify-write so
@@ -326,6 +343,7 @@ fn write_anchor(app: &AppHandle, anchor: (f64, f64)) {
     settings.window_anchor_y = Some(anchor.1);
     settings.window_x = None;
     settings.window_y = None;
+    settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
     settings.settings_error = None;
     if let Ok(raw) = serde_json::to_string_pretty(&settings) {
         let tmp = path.with_extension("json.tmp");
@@ -586,7 +604,8 @@ pub fn run() {
 mod tests {
     use super::{
         anchor_from, emergency_stop_shortcut, pending_ready, should_persist_anchor, talk_shortcut,
-        normalize_provider, validate_brain_url, Settings, POSITION_DEBOUNCE,
+        normalize_assistant_name, normalize_provider, validate_brain_url,
+        Settings, POSITION_DEBOUNCE,
     };
     use std::time::{Duration, Instant};
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
@@ -600,6 +619,16 @@ mod tests {
         assert_eq!(normalize_provider("groq"), "groq");
         assert_eq!(normalize_provider("ollama"), "gemini");
         assert_eq!(normalize_provider(""), "gemini");
+    }
+    #[test]
+    fn settings_defaults_talking_mode_and_name() {
+        let d = Settings::default();
+        assert!(!d.talking_mode); assert_eq!(d.assistant_name, "Guardko");
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.talking_mode); assert_eq!(old.assistant_name, "Guardko");
+        assert_eq!(normalize_assistant_name("  Milo   Fox "), "Milo Fox");
+        assert_eq!(normalize_assistant_name("   "), "Guardko");
+        assert_eq!(normalize_assistant_name(&"x".repeat(50)).len(), 32);
     }
     #[test]
     fn brain_url_validation_mirrors_frontend() {

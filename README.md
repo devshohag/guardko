@@ -91,6 +91,14 @@ Guardko speaks the reply (Bangla via cloud TTS `POST /v1/tts`,
 Gemini speech, even when the PC has no Bangla voice; local voice
 otherwise), then listens again with no tap. Talking over Guardko
 interrupts it (barge-in, echo-cancelled mic). Tap mic again to end.
+Talking mode (Settings, default off): mic stays on and Guardko quietly
+listens for its name (default "Guardko", renameable in Settings — say
+"Guardko, mail check koro" in one breath or just the name, then talk).
+While quiet Guardko records/uploads nothing and makes no Brain/API
+call; the WebView speech engine spots the name (lightweight transcript
+keyword spotting, not a neural wake-word model — if the WebView has no
+speech engine, it says so). After the chat, 20s of silence or "chup" /
+"that's all" returns it to quiet wake listening.
 Transcription: cloud primary (`POST /v1/transcribe`, Gemini audio,
 auto language — English/Bangla/any), Web Speech fallback.
 Note: transcription is Gemini-only for now — with a non-Gemini chat

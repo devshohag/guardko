@@ -15,7 +15,7 @@
         <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
         <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
       </span>
-      <span class="head-text"><strong>Guardko</strong><small>AI Assistant</small></span>
+      <span class="head-text"><strong id="assistant-name-label">Guardko</strong><small>AI Assistant</small></span>
       <span id="conn-dot" title="Brain connection"></span>
       <span id="mood-label">Idle</span>
       <label id="silent-wrap" title="Silent Mode: no voice, no sounds">
@@ -93,6 +93,11 @@
           <option value="zh-CN">Chinese</option>
         </select>
       </label>
+      <label title="Always listen for the assistant name, talk, then go quiet again">
+        <input id="talking-mode" type="checkbox" /> Talking mode (wake word)
+      </label>
+      <label>Assistant name <input id="assistant-name" type="text" maxlength="32" placeholder="Guardko" autocomplete="off" /></label>
+      <p class="hint" id="talking-hint">Talking mode: mic stays on and Guardko quietly listens for its name — say “Guardko” (or your name above), talk like a person, pause and it replies in your language, then goes quiet again. While quiet Guardko records/uploads nothing and makes no Brain/API call; the WebView speech engine spots the name. Say “chup” / “that's all”, or stay silent 20s, to end a chat. Mic tap still works anytime.</p>
       <label>PC / browser mode
         <select id="pc-mode">
           <option value="isolated">Isolated browser (default, safe)</option>

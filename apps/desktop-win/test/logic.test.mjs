@@ -635,3 +635,44 @@ test("voice call: turn loop, barge-in, error survives, speak dedupe", () => {
   assert.match(main, /beginListeningTurn\(bargeRec\)/);
   assert.match(main, /cloudFirst/); // Bangla cloud TTS first
 });
+
+import { TalkingMode, matchWakeWord, isStopPhrase,
+  normalizeAssistantName, TALKING_IDLE_MS } from "../src/logic/wakeWord.mjs";
+test("talking mode: wake name default/custom, command, stop, quiet loop", () => {
+  assert.equal(normalizeAssistantName(""), "Guardko");
+  assert.equal(normalizeAssistantName("  Milo   Fox "), "Milo Fox");
+  // Default name: English, Banglish wobble, Bangla script.
+  assert.deepEqual(matchWakeWord("Guardko"), { matched: true, command: "" });
+  assert.deepEqual(matchWakeWord("guardko mail check koro"),
+    { matched: true, command: "mail check koro" });
+  assert.equal(matchWakeWord("gardko shuno").matched, true);
+  assert.equal(matchWakeWord("গার্ডকো শোনো").matched, true);
+  assert.equal(matchWakeWord("ajke weather kemon").matched, false);
+  assert.equal(matchWakeWord("guard the gate").matched, false);
+  // Custom name replaces default; short names stay exact.
+  assert.equal(matchWakeWord("Milo Fox hello", "Milo Fox").command, "hello");
+  assert.equal(matchWakeWord("Guardko hello", "Milo Fox").matched, false);
+  assert.equal(matchWakeWord("mile hello", "Milo").matched, false);
+  assert.equal(matchWakeWord("milo hello", "Milo").matched, true);
+  // Stop phrases end chat -> quiet.
+  assert.equal(isStopPhrase("Guardko chup"), true);
+  assert.equal(isStopPhrase("that's all"), true);
+  assert.equal(isStopPhrase("mail check koro"), false);
+  assert.ok(TALKING_IDLE_MS >= 10_000);
+  const t = new TalkingMode();
+  assert.equal(t.next("wake"), "off"); // disabled: no listening
+  t.next("enable"); assert.equal(t.state, "quiet");
+  t.next("wake"); assert.equal(t.state, "talking");
+  t.next("idle"); assert.equal(t.state, "quiet"); // quiet, not dead
+  t.next("wake"); t.next("stop-phrase"); assert.equal(t.state, "quiet");
+  t.next("disable"); assert.equal(t.state, "off");
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="talking-mode"/); assert.match(html, /id="assistant-name"/);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /startWakeListener/); assert.match(main, /matchWakeWord/);
+  assert.match(main, /TALKING_IDLE_MS/); assert.match(main, /syncTalkingMode\(\)/);
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /talking_mode: false/);
+  assert.match(rust, /assistant_name: default_assistant_name\(\)/);
+  assert.match(rust, /normalize_assistant_name/);
+});

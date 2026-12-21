@@ -7,6 +7,7 @@ import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
 import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
+import { TalkingMode, matchWakeWord, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
@@ -18,7 +19,7 @@ import { WIZARD_STEPS, PROVIDERS, needsWizard, normalizeProvider, validateApiKey
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto", pcMode: "isolated", provider: "gemini", wizardDone: false },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto", pcMode: "isolated", provider: "gemini", wizardDone: false, talkingMode: false, assistantName: "Guardko" },
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
@@ -38,6 +39,11 @@ async function loadSettings() {
   state.settings.pcMode = normalizePcMode(state.settings.pcMode);
   state.settings.provider = normalizeProvider(state.settings.provider);
   state.settings.wizardDone = !!state.settings.wizardDone;
+  state.settings.talkingMode = !!state.settings.talkingMode;
+  state.settings.assistantName = normalizeAssistantName(state.settings.assistantName);
+  $("talking-mode").checked = state.settings.talkingMode;
+  $("assistant-name").value = state.settings.assistantName;
+  applyAssistantName();
   $("pc-mode").value = state.settings.pcMode;
   $("pc-mode-warning").hidden = state.settings.pcMode !== "full_pc";
   $("brain-url").value = state.settings.brainUrl; $("brain-token").value = state.settings.brainToken;
@@ -54,6 +60,14 @@ async function loadSettings() {
     $("settings-error").textContent = "Set your Brain token (at least 16 characters) to connect."; return;
   }
   state.settingsValid = true;
+}
+function applyAssistantName() {
+  const name = normalizeAssistantName(state.settings.assistantName);
+  $("assistant-name-label").textContent = name;
+  $("chat-input").placeholder = `Type or talk to ${name}...`;
+  $("mic-btn").title = state.settings.talkingMode
+    ? `Talking mode on: say “${name}” to talk, or tap mic. Tap during a chat to end it.`
+    : "Voice call: tap once, just talk — pause to send, talk to interrupt, tap again to end (Ctrl+Space)";
 }
 function applyLowPower() { $("app").dataset.lowPower = String(!!state.settings.lowPower); }
 async function saveSettings() {
@@ -443,6 +457,11 @@ async function blobToBase64(blob) {
 // threshold, echo-cancelled mic, 1.2s pre-roll recorder) lets the
 // user interrupt by simply talking. Tap mic again / Esc x2 ends it.
 let micStream = null, analyser = null, vadTimer = null;
+// Talking mode: quiet = wake-name spotting only (no recording, no
+// Brain call); wake -> human-call loop; idle/stop phrase -> quiet.
+const talking = new TalkingMode();
+let wakeRec = null, wakeTimer = null, wakeSuppressed = false;
+let pendingWakeCommand = "";
 let turnRec = null; // {rec, chunks:[{blob,at}], startedAt}
 const bnUi = () => state.settings.voiceLang === "bn-BD";
 function convoStatus(phase) {
@@ -452,6 +471,8 @@ function convoStatus(phase) {
       : "🎙 Listening… just talk, pause and I'll reply. Tap mic to end call.",
     thinking: bn ? "ভাবছি…" : "Thinking…",
     speaking: bn ? "বলছি… মাঝখানে বললেই থামব।" : "Speaking… talk to interrupt me.",
+    quiet: bn ? `👂 চুপ আছি — “${state.settings.assistantName}” বলে ডাকলেই শুনব।`
+      : `👂 Quiet — say “${state.settings.assistantName}” and I'll listen.`,
   }[phase] ?? phase);
 }
 function micRms() {
@@ -486,12 +507,19 @@ async function beginListeningTurn(existing = null) {
   const vad = new VadDetector({ silenceMs: 900 });
   if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 400; vad.lastVoiceAt = Date.now(); }
   const turnStart = Date.now();
+  let heardSpeech = !!existing;
   clearVad();
   vadTimer = setInterval(() => {
     if (!convo.active || convo.state !== "listening") return clearVad();
     const ev = vad.push(micRms(), Date.now());
+    if (ev === "speech-start") heardSpeech = true;
     if (ev === "speech-end" || Date.now() - turnStart > 60_000) {
       clearVad(); finishTurn();
+    } else if (state.settings.talkingMode && !heardSpeech &&
+        Date.now() - turnStart > TALKING_IDLE_MS) {
+      // Conversation over: go quiet, wake name listens again.
+      clearVad(); talking.next("idle"); stopConversation(false);
+      convoStatus("quiet");
     }
   }, 50);
 }
@@ -518,6 +546,20 @@ async function finishTurn() {
     setStatus(bnUi() ? "শুনতে পাইনি, আবার বলো…" : "Didn't catch that — say it again…");
     return beginListeningTurn();
   }
+  return respondToText(text);
+}
+/** One spoken turn: chat -> spoken reply -> listen again.
+ *  Stop phrase ("chup" / "that's all") -> quiet wake listening. */
+async function respondToText(text) {
+  if (state.settings.talkingMode &&
+      isStopPhrase(text, state.settings.assistantName)) {
+    talking.next("stop-phrase");
+    convo.next("reply"); convoStatus("speaking");
+    await speak(bnUi() ? "ঠিক আছে, চুপ থাকলাম। ডাকলেই শুনব।"
+      : "Okay, going quiet. Say my name when you need me.");
+    stopConversation(false); convoStatus("quiet");
+    return;
+  }
   openDrawer();
   const reply = await sendChat(text, { speakReply: false });
   if (!convo.active) return;
@@ -525,7 +567,7 @@ async function finishTurn() {
   convo.next("reply"); // -> speaking
   convoStatus("speaking"); render();
   // Barge-in: pre-roll recorder + strict VAD while speaking.
-  const bargeRec = startRecorder();
+  const bargeRec = micStream ? startRecorder() : null;
   const bargeVad = new VadDetector({ bargeIn: true, silenceMs: 900 });
   let barged = false;
   clearVad();
@@ -545,12 +587,16 @@ async function finishTurn() {
   await speak(reply.text, reply.id);
   clearVad();
   if (barged || !convo.active || convo.state !== "speaking") return;
-  await stopRecorder(bargeRec);
+  if (bargeRec) await stopRecorder(bargeRec);
   convo.next("spoken"); // -> listening again, no tap needed
-  beginListeningTurn();
+  if (micStream) beginListeningTurn();
+  else if (state.settings.talkingMode) {
+    talking.next("call-ended"); stopConversation(false); convoStatus("quiet");
+  } else beginListeningTurn();
 }
 async function startConversation() {
-  unlockAudio();
+  unlockAudio(); stopWakeListener();
+  if (talking.quiet) talking.next("manual");
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     return startWebSpeechCall();
   }
@@ -565,21 +611,33 @@ async function startConversation() {
   source.connect(analyser);
   convo.next("start");
   openDrawer();
-  beginListeningTurn();
+  const cmd = pendingWakeCommand; pendingWakeCommand = "";
+  if (cmd) { convo.next("speech-end"); convoStatus("thinking"); respondToText(cmd); }
+  else beginListeningTurn();
 }
 function stopConversation(note = true) {
-  if (!convo.active && !micStream) return;
+  if (!convo.active && !micStream) {
+    if (state.settings.talkingMode && !wakeSuppressed) startWakeListener();
+    return;
+  }
   convo.next("stop");
   clearVad(); stopSpeaking();
   if (turnRec) { stopRecorder(turnRec); turnRec = null; }
   state.recognition?.stop(); state.recognition = null;
   micStream?.getTracks().forEach((t) => t.stop()); micStream = null; analyser = null;
   state.listening = false; $("mic-btn").classList.remove("listening"); render();
-  if (note) setStatus(bnUi() ? "Call শেষ। আবার কথা বলতে mic tap করো।"
-    : "Call ended. Tap mic to talk again.");
+  if (talking.talking) talking.next("call-ended");
+  if (note && !state.settings.talkingMode)
+    setStatus(bnUi() ? "Call শেষ। আবার কথা বলতে mic tap করো।"
+      : "Call ended. Tap mic to talk again.");
+  if (state.settings.talkingMode && !wakeSuppressed) {
+    if (talking.state === "off") talking.next("enable");
+    startWakeListener();
+    if (note) convoStatus("quiet");
+  }
 }
 async function toggleListening() {
-  unlockAudio();
+  unlockAudio(); wakeSuppressed = false;
   if (convo.active) return stopConversation();
   if (state.settings.silent) {
     setStatus("Silent Mode on — turning it off for the call so you can hear replies.");
@@ -593,8 +651,25 @@ async function toggleListening() {
  *  again. No barge-in here (recognition pauses while speaking). */
 function startWebSpeechCall() {
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
+  if (!Recognition) {
+    setStatus("Voice input not available in this WebView — type instead. Talking mode needs the speech engine.");
+    if (talking.talking) talking.next("call-ended");
+    openDrawer(); return;
+  }
   convo.next("start"); openDrawer();
+  const cmd = pendingWakeCommand; pendingWakeCommand = "";
+  if (cmd) { convo.next("speech-end"); convoStatus("thinking");
+    respondToText(cmd); return; }
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    if (!state.settings.talkingMode) return;
+    idleTimer = setTimeout(() => {
+      if (convo.active && convo.state === "listening") {
+        talking.next("idle"); stopConversation(false); convoStatus("quiet");
+      }
+    }, TALKING_IDLE_MS);
+  };
   const listen = () => {
     if (!convo.active || convo.state !== "listening") return;
     const rec = new Recognition();
@@ -607,20 +682,93 @@ function startWebSpeechCall() {
       const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
       const { submit } = session.handle(results);
       if (!submit || convo.state !== "listening") return;
+      clearTimeout(idleTimer);
       convo.next("speech-end"); state.listening = false; convoStatus("thinking");
+      if (state.settings.talkingMode &&
+          isStopPhrase(submit, state.settings.assistantName)) {
+        talking.next("stop-phrase"); convo.next("reply");
+        await speak(bnUi() ? "ঠিক আছে, চুপ থাকলাম।" : "Okay, going quiet.");
+        stopConversation(false); convoStatus("quiet"); return;
+      }
       const reply = await sendChat(submit, { speakReply: false });
       if (!convo.active) return;
-      if (!reply?.text) { convo.next("error"); return listen(); }
+      if (!reply?.text) { convo.next("error"); armIdle(); return listen(); }
       convo.next("reply"); convoStatus("speaking");
       await speak(reply.text, reply.id);
       if (!convo.active || convo.state !== "speaking") return;
-      convo.next("spoken"); listen();
+      convo.next("spoken"); armIdle(); listen();
     };
-    rec.onend = () => { if (convo.active && convo.state === "listening") setTimeout(listen, 300); };
+    rec.onend = () => {
+      if (convo.active && convo.state === "listening") setTimeout(listen, 300); };
     rec.onerror = (e) => { if (e.error !== "aborted" && e.error !== "no-speech") setStatus(`Mic: ${e.error}`); };
     try { rec.start(); } catch { setTimeout(listen, 500); }
   };
-  listen();
+  armIdle(); listen();
+}
+// ---- Wake-word listener (talking mode quiet state) ----
+// Lightweight keyword spotting on the Web Speech transcript: no
+// recording, no upload by Guardko, no Brain/API cost while quiet.
+// Honest limit: not a neural on-device model; if the WebView has
+// no speech engine, talking mode says so instead of faking it.
+function stopWakeListener() {
+  clearTimeout(wakeTimer); wakeTimer = null;
+  if (wakeRec) { const r = wakeRec; wakeRec = null;
+    r.onresult = r.onend = r.onerror = null; try { r.stop(); } catch { /* noop */ } }
+}
+function startWakeListener() {
+  if (!state.settings.talkingMode || wakeSuppressed || convo.active ||
+      state.settings.silent || wakeRec) return;
+  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  if (!Recognition) {
+    setStatus(`Talking mode: this WebView has no speech engine, so “${state.settings.assistantName}” wake word can't listen. Tap mic to talk.`);
+    return;
+  }
+  const rec = new Recognition();
+  wakeRec = rec;
+  rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+  rec.interimResults = true; rec.continuous = true;
+  rec.onresult = (e) => {
+    for (const r of e.results) {
+      const hit = matchWakeWord(r[0].transcript, state.settings.assistantName);
+      if (!hit.matched) continue;
+      // Interim name+words would truncate the command; wait for
+      // the final. Interim exact name wakes instantly to listen.
+      if (!r.isFinal && hit.command) continue;
+      talking.next("wake");
+      pendingWakeCommand = hit.command;
+      stopWakeListener(); beep(880); openDrawer();
+      setStatus(bnUi() ? `শুনছি… বলো।` : `Yes? I'm listening…`);
+      startConversation();
+      return;
+    }
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      wakeSuppressed = true; stopWakeListener();
+      setStatus("Talking mode: mic permission denied — allow the mic, then tap the fox/mic once.");
+    }
+    // no-speech/network/aborted: onend restarts quietly.
+  };
+  rec.onend = () => {
+    if (wakeRec === rec) wakeRec = null;
+    if (state.settings.talkingMode && !wakeSuppressed && !convo.active)
+      wakeTimer = setTimeout(startWakeListener, 400);
+  };
+  try { rec.start(); convoStatus("quiet"); }
+  catch { wakeRec = null; wakeTimer = setTimeout(startWakeListener, 1_000); }
+}
+/** Apply talking-mode setting: on -> quiet wake listening. */
+function syncTalkingMode() {
+  applyAssistantName();
+  if (!state.settings.talkingMode) {
+    talking.next("disable"); stopWakeListener(); return;
+  }
+  if (state.settings.silent) {
+    setStatus("Talking mode is on but Silent Mode blocks voice — turn Silent off to talk.");
+    return;
+  }
+  if (talking.state === "off") talking.next("enable");
+  startWakeListener();
 }
 async function setMode(drawer) {
   $("drawer").hidden = !drawer; $("app").className = drawer ? "drawer" : "collapsed";
@@ -682,6 +830,7 @@ function emergencyStop() {
   pcSession.stop(); renderPcBar(); invoke?.("pc_stop").catch(() => {});
   state.generation++; state.abort?.abort(); // cancel stream loop
   const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
+  wakeSuppressed = true; stopWakeListener();
   stopConversation(false); stopSpeaking();
   state.listening = false; state.working = false;
   state.character = { ...state.character, mood: "idle", bubble_text: "Stopped." };
@@ -715,7 +864,8 @@ $("settings-btn").onclick = () => { $("settings").hidden = !$("settings").hidden
 $("mic-btn").onclick = toggleListening;
 $("silent").onchange = async (e) => {
   state.settings.silent = e.target.checked;
-  if (state.settings.silent) stopSpeaking();
+  if (state.settings.silent) { stopSpeaking(); stopWakeListener(); }
+  else { wakeSuppressed = false; syncTalkingMode(); }
   await saveSettings().catch(showError);
   setStatus(state.settings.silent ? "Silent Mode on." : "Silent Mode off.");
 };
@@ -737,6 +887,13 @@ $("settings").onsubmit = async (e) => {
   state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
   state.settings.pcMode = normalizePcMode($("pc-mode").value);
   state.settings.lowPower = $("low-power").checked; applyLowPower();
+  state.settings.talkingMode = $("talking-mode").checked;
+  state.settings.assistantName = normalizeAssistantName($("assistant-name").value);
+  $("assistant-name").value = state.settings.assistantName;
+  if (state.settings.talkingMode && state.settings.silent) {
+    state.settings.silent = false; $("silent").checked = false;
+  }
+  wakeSuppressed = false;
   state.settingsValid = true;
   await saveSettings().catch(showError);
   state.generation++; state.abort?.abort(); await refreshState(); await loadChat();
@@ -744,6 +901,8 @@ $("settings").onsubmit = async (e) => {
   if (typeof wizSecrets !== "undefined" && wizSecrets.apiKey) {
     const applied = await applyWizardKey(); setStatus(applied.note);
   } else setStatus("Settings saved.");
+  syncTalkingMode();
+  if (state.settings.talkingMode) convoStatus("quiet");
 };
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -799,6 +958,7 @@ async function finishWizard() {
   if (!state.settingsValid) { $("settings").hidden = false;
     setStatus(wizSecrets.apiKey ? applied.note : "Connect your Brain to finish."); }
   else setStatus(wizSecrets.apiKey ? applied.note : "Setup complete.");
+  syncTalkingMode();
 }
 $("wiz-back").onclick = () => { wizStep = Math.max(0, wizStep - 1); renderWizard(); };
 $("wiz-skip").onclick = () => { wizStep++; renderWizard(); };
@@ -865,3 +1025,4 @@ if (state.settingsValid) { await refreshState(); await loadChat();
   openDrawer();
   setStatus("Brain settings need attention before connecting.");
 }
+syncTalkingMode();
