@@ -27,7 +27,7 @@ export interface ProviderDefaults {
 export const PROVIDER_DEFAULTS: Readonly<Record<LlmProviderId, ProviderDefaults>> = {
   gemini: {
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    smallModel: "gemini-3.5-flash-lite",
+    smallModel: "gemini-helium",
     bigModel: "gemini-3.8-flash",
     keyEnv: ["GEMINI_API_KEY"],
   },
