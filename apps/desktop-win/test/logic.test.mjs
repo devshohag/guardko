@@ -559,7 +559,7 @@ test("attachDrag: pointercancel and keyboard click", async () => {
 test("Step3 minor: emergencyStop discards recording", () => {
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
   assert.match(main, /stopConversation\(false\); stopSpeaking\(\)/); // emergency stop ends call + speech
-  assert.match(main, /if \(turnRec\) \{ stopRecorder\(turnRec\); turnRec = null; \}/);
+  assert.match(main, /pieceHandler = null;/);
 });
 
 test("Step4 pc modes: isolated default, full opt-in, secret/confirm block, mouse pause", async () => {
@@ -674,7 +674,7 @@ test("voice call: turn loop, barge-in, error survives, speak dedupe", () => {
   assert.equal(d.claim("reply-1", 2000), false); // SSE + response: once
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
   assert.match(main, /\/v1\/tts/); assert.match(main, /echoCancellation: true/);
-  assert.match(main, /beginListeningTurn\(bargeRec\)/);
+  assert.match(main, /convo\.next\("barge-in"\)/);
   assert.match(main, /cloudFirst/); // Bangla cloud TTS first
 });
 
@@ -774,7 +774,7 @@ test("bangla voice loop: wake segment, live transcript, bn-first", () => {
   assert.match(phaseLabel("quiet", "auto", "Sunera"), /Sunera/);
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
   assert.match(main, /decideQuietSegment/); // cloud segment wake, not WebView-only
-  assert.match(main, /transcribeBlob/);
+  assert.match(main, /transcribeSamples/);
   assert.match(main, /liveTranscript\.interim/);
   assert.match(main, /spokenLang\(state\.settings\.voiceLang\)/);
   const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
@@ -849,4 +849,99 @@ test("claude voice: bangla marks, thamo/chup, false stop, echo, bn_BD", async ()
   assert.match(main, /voiceTurn/); assert.match(main, /isEchoOfReply/);
   assert.match(main, /withTimeout\(brain\.fetchJson\("\/v1\/transcribe"/);
   assert.match(main, /restarts > 8/); assert.match(main, /e\.resultIndex/);
+});
+
+import { SpeechSplitter, Resampler16k, PieceBuffer, encodeWav16,
+  hasSpeech, trimSpoken, loudness, quietPart, PIECE_SAMPLES } from "../src/logic/micCapture.mjs";
+const hum = (level) => new Float32Array(PIECE_SAMPLES).fill(level);
+function feed(splitter, level, count) {
+  const steps = [];
+  for (let n = 0; n < count; n++) {
+    const step = splitter.push(hum(level));
+    if (step) steps.push([n, step]);
+  }
+  return steps;
+}
+test("mikuda mic: splitter begins/pauses/ends, fan+knock dropped", () => {
+  const ears = new SpeechSplitter();
+  assert.deepEqual(feed(ears, 0.001, 100), []);
+  assert.deepEqual(feed(ears, 0.05, 30), [[1, "began"]]);
+  assert.deepEqual(feed(ears, 0.001, 20), [[9, "pause"]]);
+  assert.deepEqual(feed(ears, 0.05, 10), [[0, "goes-on"]]);
+  assert.deepEqual(feed(ears, 0.001, 40), [[9, "pause"], [39, "end"]]);
+  // 200 ms pre-roll kept: 10+30+20+10+40 pieces.
+  assert.equal(ears.sound().length, 110 * PIECE_SAMPLES);
+
+  const knock = new SpeechSplitter();
+  feed(knock, 0.001, 100); feed(knock, 0.3, 4);
+  assert.deepEqual(feed(knock, 0.001, 60), [[39, "nothing"]]);
+  // A fan becomes the room, then real speech still begins.
+  feed(knock, 0.02, 400);
+  assert.equal(knock.talking, false);
+  assert.deepEqual(feed(knock, 0.02, 400), []);
+  assert.deepEqual(feed(knock, 0.1, 5), [[1, "began"]]);
+
+  // Soft word endings stay (quieter than start, louder than room).
+  const soft = new SpeechSplitter();
+  feed(soft, 0.001, 100); feed(soft, 0.05, 20);
+  assert.deepEqual(feed(soft, 0.0035, 30), []);
+  assert.equal(soft.talking, true);
+
+  // Nobody talks forever: 15 s cap ends the sentence.
+  const long = new SpeechSplitter();
+  feed(long, 0.001, 200);
+  let ended = false;
+  for (let i = 0; i < 200 && !ended; i++) {
+    ended = feed(long, 0.05, 4).some(([, s]) => s === "end") ||
+      feed(long, 0.001, 2).some(([, s]) => s === "end");
+  }
+  assert.equal(ended, true);
+});
+test("mikuda mic: silence never sent, trim, wav, resample, pieces", () => {
+  const silence = new Float32Array(PIECE_SAMPLES * 50).fill(0.001);
+  assert.equal(hasSpeech(silence), false);
+  assert.equal(hasSpeech(new Float32Array(PIECE_SAMPLES * 50).fill(0.02)), false); // fan
+  const spoken = new Float32Array(PIECE_SAMPLES * 90).fill(0.001);
+  spoken.fill(0.05, PIECE_SAMPLES * 20, PIECE_SAMPLES * 50);
+  assert.equal(hasSpeech(spoken), true);
+  assert.equal(trimSpoken(spoken).length, 32 * PIECE_SAMPLES); // +1 air each side
+  assert.equal(hasSpeech(new Float32Array(0)), false);
+
+  const wav = encodeWav16(new Float32Array([0, 0.5, -1, 2]));
+  assert.equal(String.fromCharCode(...wav.subarray(0, 4)), "RIFF");
+  assert.equal(String.fromCharCode(...wav.subarray(8, 12)), "WAVE");
+  const view = new DataView(wav.buffer);
+  assert.equal(view.getUint32(24, true), 16000); // 16 kHz
+  assert.equal(view.getUint16(22, true), 1); // mono
+  assert.equal(view.getUint16(34, true), 16); // 16-bit
+  assert.equal(wav.length, 44 + 8);
+  assert.equal(view.getInt16(44 + 4, true), -32767);
+  assert.equal(view.getInt16(44 + 6, true), 32767); // clamped
+
+  // 48 kHz device -> 16 kHz: 4800 samples in, ~1600 out, carry works.
+  const rs = new Resampler16k(48000);
+  const out1 = rs.push(new Float32Array(4800).fill(0.1));
+  const out2 = rs.push(new Float32Array(4800).fill(0.1));
+  assert.ok(Math.abs(out1.length + out2.length - 3200) <= 2);
+  assert.ok(Math.abs(out1[100] - 0.1) < 0.001);
+
+  const pb = new PieceBuffer();
+  assert.equal(pb.push(new Float32Array(100)).length, 0);
+  const pieces = pb.push(new Float32Array(600));
+  assert.equal(pieces.length, 2);
+  assert.equal(pieces[0].length, PIECE_SAMPLES);
+
+  assert.ok(Math.abs(loudness(hum(0.05)) - 0.05) < 1e-6);
+  assert.equal(quietPart([]), 0);
+
+  // Main capture path: worklet pieces + splitter + Gemini WAV,
+  // no MediaRecorder/analyser polling design left.
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /mic-worklet\.js/);
+  assert.match(main, /new SpeechSplitter\(\)/);
+  assert.match(main, /encodeWav16\(trimSpoken\(samples\)\)/);
+  assert.match(main, /mime_type: "audio\/wav"/);
+  assert.doesNotMatch(main, /MediaRecorder|createAnalyser|VadDetector/);
+  const worklet = readFileSync(new URL("../src/mic-worklet.js", import.meta.url), "utf8");
+  assert.match(worklet, /registerProcessor\("guardko-mic"/);
 });
