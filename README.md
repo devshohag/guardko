@@ -114,7 +114,11 @@ window, no main-browser profile) or **Full PC control** (explicit
 opt-in, click/type in any app). Every `pc.action` needs human Confirm;
 password/payment fields and Guardko's own Confirm card are blocked;
 touching the mouse pauses, Ctrl+Alt+Esc stops. Patterns adapted from
-[Mikuda](https://github.com/ferdousmikdad/Mikuda) (MIT); no code copied.
+[Mikuda](https://github.com/ferdousmikdad/Mikuda) (MIT). Mic capture
+follows Mikuda's pattern (16 kHz mono, 20 ms pieces, room-noise
+speech splitter, WAV in memory); the sentence goes to the Brain for
+Gemini API transcription — no local Whisper model, no browser-login
+decision path.
 Honest limit: isolated read returns title/URL only, actions are
 dispatched (verify visually); full-PC read returns foreground title only.
 
