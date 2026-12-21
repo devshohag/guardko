@@ -45,6 +45,13 @@ import {
   type LlmToolExecutor,
 } from "./llmGemini.js";
 import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
+import {
+  clarificationQuestion,
+  repairSpeechText,
+  speechNeedsClarification,
+  speechRefinementMessage,
+  type SpeechRepair,
+} from "./speechRepair.js";
 import type { ChatMessage } from "./state.js";
 
 export type { LlmProviderId };
@@ -325,9 +332,10 @@ export class ApiRouter {
   async transcribe(input: {
     readonly audioBase64: string; readonly mimeType: string;
     readonly languageHint?: string;
-  }): Promise<{ text: string; language: string; mock: boolean }> {
+  }) {
     if (this.mock || this.provider !== "gemini") {
-      return { text: "", language: "unknown", mock: true };
+      return { text: "", raw_text: "", repaired_text: "", confidence: 0,
+        language: "unknown", mock: true };
     }
     return this.#gemini(false).transcribe(input);
   }
@@ -349,8 +357,22 @@ export class ApiRouter {
     readonly history: readonly ChatMessage[];
     readonly message: string;
     readonly executeTool: LlmToolExecutor;
+    /** Voice turns: raw transcript + confidence from /v1/transcribe. */
+    readonly speech?: { readonly rawText: string; readonly confidence?: number };
   }): Promise<LlmReply> {
     const message = input.message.trim();
+    const repair: SpeechRepair | null = input.speech
+      ? repairSpeechText(input.speech.rawText, input.speech.confidence)
+      : null;
+    // Speech repair gate: low-confidence command-like voice asks
+    // first — no deterministic execution, no model guess.
+    if (repair && speechNeedsClarification(repair)) {
+      return {
+        text: clarificationQuestion(repair, isBanglaOrBanglish(message)),
+        mock: false, tool_calls: [], provider: this.provider,
+        tier: "local", api_calls: 0, estimated_tokens: 0,
+      };
+    }
     // Tier 0 open-Gmail: deterministic tool call, never a refusal.
     const gmail = parseOpenGmailIntent(message, input.history);
     if (gmail) return this.#openGmail(message, gmail, input.executeTool);
@@ -380,14 +402,20 @@ export class ApiRouter {
     if (inputTokens > this.settings.budgetTokens) {
       return this.#budgetReply(tier, 0, inputTokens, message);
     }
-    let reply = await this.#callModel(tier, input, inputTokens);
+    // Deterministic intent failed: LLM refinement/intent folds into
+    // this same model call (raw + repaired + history + allowed
+    // tools) — no extra API call for repair.
+    const modelInput = repair
+      ? { ...input, message: speechRefinementMessage(repair) }
+      : input;
+    let reply = await this.#callModel(tier, modelInput, inputTokens);
     // Tier 3 escalation: small failed -> one big attempt, budget permitting.
     const noEscalate = reply.error === "task_budget_exceeded" ||
       /HTTP (401|403)\b|api key|unauthorized|authentication/i.test(reply.error ?? "");
     if (tier === "small" && reply.error && !noEscalate && !reply.tool_calls.length &&
         this.settings.bigModel !== this.settings.smallModel &&
         (reply.api_calls ?? 0) < this.settings.maxApiCalls) {
-      const big = await this.#callModel("big", input, inputTokens);
+      const big = await this.#callModel("big", modelInput, inputTokens);
       if (!big.error) reply = big;
     }
     if (!reply.error && reply.tool_calls.length === 0 && this.settings.cacheTtlMs > 0) {

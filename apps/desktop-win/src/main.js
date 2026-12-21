@@ -359,7 +359,7 @@ async function flushQueuedChat() {
     if (!r) break; queuedChat.shift(); } }
   finally { flushingChat = false; }
 }
-async function sendChat(text, { speakReply = true, clientMessageId = newClientMessageId(), fromQueue = false } = {}) {
+async function sendChat(text, { speakReply = true, clientMessageId = newClientMessageId(), fromQueue = false, speech = null } = {}) {
   try { assertSettingsValid(state.settingsValid); }
   catch (err) { showError(err); $("settings").hidden = false; openDrawer(); return; }
   const op = state.ops.begin("chat"); state.working = true; render();
@@ -367,7 +367,9 @@ async function sendChat(text, { speakReply = true, clientMessageId = newClientMe
     for (let attempt = 1; ; attempt++) {
       try {
         const data = await brainFetch("/v1/chat", { method: "POST",
-          body: { message: text, client_message_id: clientMessageId }, signal: op.signal });
+          body: { message: text, client_message_id: clientMessageId,
+            ...(speech ? { speech_raw_text: speech.rawText,
+              speech_confidence: speech.confidence } : {}) }, signal: op.signal });
         if (!op.isCurrent()) return;
         state.connected = true;
         state.chat.merge([data.message, data.reply], { overwrite: true }); persistChat();
@@ -665,10 +667,15 @@ async function finishTurn(samples) {
   stopInterim();
   state.listening = false; render(); convoStatus("thinking");
   let text = "";
+  let speech = null;
   try {
     if (!hasSpeech(samples)) { const e = new Error("no speech"); e.voiceKind = "empty"; throw e; }
     const data = await transcribeSamples(samples);
-    text = String(data.text ?? "").trim();
+    // Speech repair: repaired text drives intent, raw is preserved
+    // and sent with confidence so Brain can ask/refine honestly.
+    text = String(data.repaired_text ?? data.text ?? "").trim();
+    speech = { rawText: String(data.raw_text ?? data.text ?? ""),
+      confidence: typeof data.confidence === "number" ? data.confidence : undefined };
     if (data.mock) { const e = new Error("transcribe mock"); e.voiceKind = "mock"; throw e; }
     if (!text) { const e = new Error("empty transcript"); e.voiceKind = "empty"; throw e; }
   } catch (err) {
@@ -680,11 +687,11 @@ async function finishTurn(samples) {
     return failVoiceTurn("echo");
   }
   setLive(liveTranscript.final(text));
-  return respondToText(text);
+  return respondToText(text, speech);
 }
 /** One spoken turn: chat -> spoken reply -> listen again.
  *  Stop phrase ("chup" / "that's all") -> quiet wake listening. */
-async function respondToText(text) {
+async function respondToText(text, speech = null) {
   if (state.settings.talkingMode) {
     // Side-talk / background chatter is not a command: drop it
     // silently and go back to quiet wake listening.
@@ -709,7 +716,7 @@ async function respondToText(text) {
   }
   openDrawer();
   const turn = ++voiceTurn;
-  const reply = await sendChat(text, { speakReply: false });
+  const reply = await sendChat(text, { speakReply: false, speech });
   if (!convo.active || turn !== voiceTurn) return;
   lastReplyText = reply?.text ?? "";
   if (!reply?.text) return failVoiceTurn("reply");

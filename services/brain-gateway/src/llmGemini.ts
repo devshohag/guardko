@@ -22,6 +22,7 @@ import { strictEnvFlag } from "./envFlag.js";
 import { generateGeminiContent } from "./geminiHttp.js";
 import type { FetchImpl } from "./httpClient.js";
 import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
+import { repairSpeechText, speechContextPrompt } from "./speechRepair.js";
 import type { ChatMessage } from "./state.js";
 
 /** Standard default; free limits are per project. Override with GEMINI_MODEL. */
@@ -125,15 +126,27 @@ export interface LlmRouterLike {
     readonly history: readonly ChatMessage[];
     readonly message: string;
     readonly executeTool: LlmToolExecutor;
+    readonly speech?: { readonly rawText: string; readonly confidence?: number };
   }): Promise<LlmReply>;
   transcribe(input: {
     readonly audioBase64: string; readonly mimeType: string;
     readonly languageHint?: string;
-  }): Promise<{ text: string; language: string; mock: boolean }>;
+  }): Promise<TranscribeResult>;
   /** Optional cloud TTS; mock:true when no Gemini key/provider. */
   synthesize?(input: {
     readonly text: string; readonly language?: string;
   }): Promise<TtsResult>;
+}
+
+/** Cloud transcription + speech repair: `text` is the repaired text
+ *  (back-compat), `raw_text` is preserved verbatim. */
+export interface TranscribeResult {
+  readonly text: string;
+  readonly raw_text: string;
+  readonly repaired_text: string;
+  readonly confidence: number;
+  readonly language: string;
+  readonly mock: boolean;
 }
 
 export interface TtsResult {
@@ -466,9 +479,10 @@ export class GeminiLlmRouter {
   async transcribe(input: {
     readonly audioBase64: string; readonly mimeType: string;
     readonly languageHint?: string;
-  }): Promise<{ text: string; language: string; mock: boolean }> {
+  }): Promise<TranscribeResult> {
     if (this.mock) {
-      return { text: "", language: "unknown", mock: true };
+      return { text: "", raw_text: "", repaired_text: "", confidence: 0,
+        language: "unknown", mock: true };
     }
     const hint = input.languageHint && /^[A-Za-z-]{2,12}$/.test(input.languageHint)
       ? ` The speaker likely uses ${input.languageHint}, but auto-detect anyway.` : "";
@@ -479,7 +493,9 @@ export class GeminiLlmRouter {
         "in the spoken language (English, Bangla, or any other). " +
         "Bangla speech must be written in Bangla script, never romanized. " +
         "Never translate, never answer, never add commentary." + hint +
-        ' Reply with ONLY JSON: {"text":"<transcript>","language":"<BCP-47 code>"}',
+        speechContextPrompt() +
+        ' Reply with ONLY JSON: {"text":"<transcript>","language":"<BCP-47 code>",' +
+        '"confidence":<0 to 1 how sure you are of the words>}',
       contents: [{ role: "user", parts: [
         { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
         { text: "Transcribe this audio." },
@@ -487,16 +503,22 @@ export class GeminiLlmRouter {
       functionDeclarations: [],
     });
     const raw = parts.map((x) => typeof x.text === "string" ? x.text : "").join("").trim();
+    let rawText = raw.slice(0, 8000);
+    let language = "unknown";
+    let confidence: number | undefined;
     try {
       const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()) as
-        { text?: unknown; language?: unknown };
-      return {
-        text: String(parsed.text ?? "").slice(0, 8000),
-        language: String(parsed.language ?? "unknown").slice(0, 20), mock: false,
-      };
-    } catch {
-      return { text: raw.slice(0, 8000), language: "unknown", mock: false };
-    }
+        { text?: unknown; language?: unknown; confidence?: unknown };
+      rawText = String(parsed.text ?? "").slice(0, 8000);
+      language = String(parsed.language ?? "unknown").slice(0, 20);
+      if (typeof parsed.confidence === "number") confidence = parsed.confidence;
+    } catch { /* non-JSON transcript: raw text stands, repair still runs */ }
+    const repair = repairSpeechText(rawText, confidence);
+    return {
+      text: repair.repaired_text, raw_text: repair.raw_text,
+      repaired_text: repair.repaired_text, confidence: repair.confidence,
+      language, mock: false,
+    };
   }
 
   /**

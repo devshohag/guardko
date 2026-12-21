@@ -172,7 +172,20 @@ export function createChatHandler(
   // "yes" can complete the upload without another LLM round-trip.
   let lastDownloadsCv: { filename: string; at: number } | null = null;
   return async (req, res, bodyValue) => {
-    const input = bodyValue as { message?: unknown; client_message_id?: unknown } | null;
+    const input = bodyValue as {
+      message?: unknown; client_message_id?: unknown;
+      speech_raw_text?: unknown; speech_confidence?: unknown;
+    } | null;
+    const speech = typeof input?.speech_raw_text === "string" &&
+        input.speech_raw_text.trim() && input.speech_raw_text.length <= 1000
+      ? {
+          rawText: input.speech_raw_text,
+          ...(typeof input.speech_confidence === "number" &&
+              Number.isFinite(input.speech_confidence)
+            ? { confidence: Math.min(1, Math.max(0, input.speech_confidence)) }
+            : {}),
+        }
+      : undefined;
     const clientId = typeof input?.client_message_id === "string" &&
       /^[A-Za-z0-9-]{4,80}$/.test(input.client_message_id) ? input.client_message_id : null;
     if (clientId && seenClientIds.has(clientId)) {
@@ -254,6 +267,7 @@ export function createChatHandler(
     const llmReply = await deps.llm.reply({
       history,
       message,
+      ...(speech ? { speech } : {}),
       executeTool: async (toolId, params) => {
         const tool = ALL_TOOLS.find((t) => t.id === toolId);
         const { body } = await deps.executeViaGate({

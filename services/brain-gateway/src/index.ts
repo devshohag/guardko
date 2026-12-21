@@ -151,6 +151,16 @@ export {
   type LlmSettings,
 } from "./apiRouter.js";
 export {
+  SPEECH_CONTEXT_VOCABULARY,
+  SPEECH_LOW_CONFIDENCE,
+  clarificationQuestion,
+  repairSpeechText,
+  speechContextPrompt,
+  speechNeedsClarification,
+  speechRefinementMessage,
+  type SpeechRepair,
+} from "./speechRepair.js";
+export {
   HttpLlmAdapter,
   LLM_PROVIDERS,
   PROVIDER_DEFAULTS,

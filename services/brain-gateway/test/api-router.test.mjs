@@ -367,7 +367,8 @@ describe("Step3: non-Gemini mail/job tools (ALL_TOOLS)", () => {
     const r = router({ ANTHROPIC_API_KEY: KEY },
       async () => { fetches++; throw new Error("no fetch"); });
     const out = await r.transcribe({ audioBase64: "AAAA", mimeType: "audio/webm" });
-    assert.deepEqual(out, { text: "", language: "unknown", mock: true });
+    assert.deepEqual(out, { text: "", raw_text: "", repaired_text: "",
+      confidence: 0, language: "unknown", mock: true });
     assert.equal(fetches, 0);
   });
 });
