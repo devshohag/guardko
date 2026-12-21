@@ -140,16 +140,33 @@ export function createChatHandler(
     ...(deps.globalRateLimitPerMinute !== undefined
       ? { globalLimit: deps.globalRateLimitPerMinute } : {}),
   });
+  const seenClientIds = new Map<string, Promise<{ status: number; payload: unknown }>>();
   return async (req, res, bodyValue) => {
-    const input = bodyValue as { message?: unknown } | null;
+    const input = bodyValue as { message?: unknown; client_message_id?: unknown } | null;
+    const clientId = typeof input?.client_message_id === "string" &&
+      /^[A-Za-z0-9-]{4,80}$/.test(input.client_message_id) ? input.client_message_id : null;
+    if (clientId && seenClientIds.has(clientId)) {
+      const prev = await seenClientIds.get(clientId)!;
+      return sendJson(res, prev.status, prev.payload);
+    }
+    let settle: ((v: { status: number; payload: unknown }) => void) | null = null;
+    if (clientId) {
+      if (seenClientIds.size >= 200) seenClientIds.delete(seenClientIds.keys().next().value!);
+      seenClientIds.set(clientId, new Promise((r) => { settle = r; }));
+    }
+    const finish = (status: number, payload: unknown, headers?: Record<string, string>) => {
+      settle?.({ status, payload });
+      return sendJson(res, status, payload, headers);
+    };
     const message = typeof input?.message === "string" ? input.message.trim() : "";
     if (!message || message.length > 4000) {
+      if (clientId) seenClientIds.delete(clientId);
       return sendError(res, 400, "message must be a non-empty string up to 4000 chars");
     }
     const ip = deps.clientIp?.(req) ?? req.socket.remoteAddress ?? "unknown";
     const decision = limiter.tryAcquire(ip, deps.now?.() ?? Date.now());
     if (!decision.allowed) {
-      return sendJson(res, 429, { error: "chat rate limit exceeded" },
+      return finish(429, { error: "chat rate limit exceeded" },
         { "retry-after": String(decision.retryAfterSeconds) });
     }
     const history = deps.state.chatHistory(50);
@@ -169,7 +186,7 @@ export function createChatHandler(
     });
     const reply = deps.state.addChat("assistant", llmReply.text.slice(0, 4000));
     deps.bus.publish("chat", { user: userMessage, reply });
-    return sendJson(res, 201, {
+    return finish(201, {
       message: userMessage,
       reply,
       llm: {

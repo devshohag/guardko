@@ -707,3 +707,14 @@ test("talking mode: wake name default/custom, command, stop, quiet loop", () => 
   assert.match(rust, /assistant_name: default_assistant_name\(\)/);
   assert.match(rust, /normalize_assistant_name/);
 });
+
+import { isNetworkError, reconnectHint, CHAT_QUEUED_STATUS, STREAM_STALL_MS } from "../src/logic/reconnect.mjs";
+test("brain reconnect: network retryable, auth not, hint after repeats", () => {
+  assert.ok(isNetworkError(new TypeError("Failed to fetch")));
+  assert.ok(isNetworkError(new Error("stream stalled — no heartbeat")));
+  assert.equal(isNetworkError(new Error("Brain HTTP 401")), false);
+  assert.match(reconnectHint(0, "http://127.0.0.1:8787"), /retrying/);
+  assert.match(reconnectHint(3, "http://127.0.0.1:8787"), /npm start/);
+  assert.match(CHAT_QUEUED_STATUS, /queue/);
+  assert.ok(STREAM_STALL_MS > 25_000);
+});
