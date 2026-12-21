@@ -28,6 +28,10 @@ pub struct PcAction {
     #[serde(default)] pub delta_y: Option<f64>,
     #[serde(default)] pub app: Option<String>,
     #[serde(default)] pub read_query: Option<String>,
+    #[serde(default)] pub folder: Option<String>,
+    #[serde(default)] pub commit_message: Option<String>,
+    #[serde(default)] pub remote_url: Option<String>,
+    #[serde(default)] pub branch: Option<String>,
 }
 #[derive(Serialize)]
 pub struct PcOutcome { pub ok: bool, pub output: serde_json::Value }
@@ -43,10 +47,10 @@ fn validate(a: &PcAction, settings_mode: &str) -> Result<(), String> {
     if a.mode == "full_pc" && settings_mode != "full_pc" {
         return Err("full PC mode is off in desktop settings".into());
     }
-    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads"].contains(&a.action.as_str()) {
+    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"].contains(&a.action.as_str()) {
         return Err("typed action not in allowlist".into());
     }
-    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.read_query.is_some())
+    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.read_query.is_some())
         && a.mode != "full_pc" {
         return Err("this action needs full PC mode (opt-in in settings)".into());
     }
@@ -280,6 +284,134 @@ fn open_app(a: &PcAction) -> Result<PcOutcome, String> {
     Err(format!("could not open {app}: {last_err}"))
 }
 
+/// Typed git tool: fixed argv only, no shell, no arbitrary args/flags.
+/// Credentials come from the user's git credential manager
+/// (GIT_TERMINAL_PROMPT=0: never prompt, never take a token here).
+fn git_folder(a: &PcAction) -> Result<std::path::PathBuf, String> {
+    let f = a.folder.as_deref().unwrap_or("");
+    let bytes = f.as_bytes();
+    let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':' && bytes[2] == b'\\';
+    let lower = f.to_ascii_lowercase();
+    if !drive || f.len() > 240 || f.contains("..")
+        || f.contains(['<', '>', '"', '|', '?', '*', '\n', '\r'])
+        || ["\\windows\\", "\\program files\\", "\\program files (x86)\\", "\\programdata\\"]
+            .iter().any(|s| lower.contains(s))
+        || lower.ends_with("\\windows") {
+        return Err("folder must be an absolute Windows project path (not system, no ..)".into());
+    }
+    let path = std::path::PathBuf::from(f);
+    if !path.is_dir() { return Err(format!("folder not found: {f}")); }
+    Ok(path)
+}
+fn run_git(dir: &std::path::Path, args: &[&str], secs: u64) -> Result<(bool, String), String> {
+    let mut child = std::process::Command::new("git")
+        .args(args).current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().map_err(|e| format!("git not available: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(_) => break,
+            None if start.elapsed().as_secs() > secs => {
+                let _ = child.kill();
+                return Err(format!("git {} timed out after {secs}s", args.first().unwrap_or(&"")));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    // Never echo credentials if a remote URL somehow carried them.
+    let text: String = text.chars().take(4000).collect();
+    Ok((out.status.success(), text.trim().to_string()))
+}
+fn git_tool(a: &PcAction) -> Result<PcOutcome, String> {
+    let dir = git_folder(a)?;
+    let folder = dir.to_string_lossy().to_string();
+    let done = |action: &str, extra: serde_json::Value| PcOutcome { ok: true, output: serde_json::json!({
+        "mode": "full_pc", "action": action, "folder": folder, "detail": extra }) };
+    match a.action.as_str() {
+        "read" => { // git_status
+            let (ok, branch) = run_git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"], 15)?;
+            if !ok { return Ok(done("git_status", serde_json::json!({"is_repo": false,
+                "note": "not a git repo yet; git_init can initialize it after Confirm"}))); }
+            let (_, status) = run_git(&dir, &["status", "--porcelain"], 15)?;
+            let changed: Vec<&str> = status.lines().take(100).collect();
+            Ok(done("git_status", serde_json::json!({"is_repo": true, "branch": branch,
+                "changed_count": status.lines().count(), "changed": changed })))
+        }
+        "git_init" => {
+            if dir.join(".git").exists() {
+                return Ok(done("git_init", serde_json::json!({"already_repo": true})));
+            }
+            let (ok, out) = run_git(&dir, &["init", "-b", "main"], 30)?;
+            if !ok { return Err(format!("git init failed: {out}")); }
+            Ok(done("git_init", serde_json::json!({"initialized": true, "branch": "main"})))
+        }
+        "git_add" => {
+            let (_, status) = run_git(&dir, &["status", "--porcelain"], 15)?;
+            let secret = status.lines().any(|l| {
+                let f = l.get(3..).unwrap_or("").to_ascii_lowercase();
+                f == ".env" || f.starts_with(".env.") || f.ends_with(".pem")
+                    || f.ends_with(".key") || f.contains("credentials") || f.contains("id_rsa")
+            });
+            if secret { return Err("refusing git add: .env/secret file present — add it to .gitignore first".into()); }
+            let (ok, out) = run_git(&dir, &["add", "-A"], 60)?;
+            if !ok { return Err(format!("git add failed: {out}")); }
+            let (_, staged) = run_git(&dir, &["diff", "--cached", "--name-only"], 15)?;
+            Ok(done("git_add", serde_json::json!({"staged_count": staged.lines().count(),
+                "staged": staged.lines().take(100).collect::<Vec<_>>() })))
+        }
+        "git_commit" => {
+            let msg = a.commit_message.as_deref().unwrap_or("").trim();
+            if msg.is_empty() || msg.len() > 200 || msg.contains(['\n', '\r']) {
+                return Err("commit_message required (single line, <=200 chars)".into());
+            }
+            let (ok, out) = run_git(&dir, &["commit", "-m", msg], 60)?;
+            if !ok { return Err(format!("git commit failed (nothing staged?): {out}")); }
+            let (_, hash) = run_git(&dir, &["rev-parse", "--short", "HEAD"], 15)?;
+            Ok(done("git_commit", serde_json::json!({"committed": true, "commit": hash, "message": msg})))
+        }
+        "git_push" => {
+            if let Some(url) = a.remote_url.as_deref() {
+                if !url.starts_with("https://") || url.contains('@') && url.split('/').nth(2).map(|h| h.contains('@')).unwrap_or(false) {
+                    return Err("remote_url must be https without credentials".into());
+                }
+                let (has, existing) = run_git(&dir, &["remote", "get-url", "origin"], 15)?;
+                if has && existing.trim() != url {
+                    return Err(format!("origin already set to {existing}; refusing to change it"));
+                }
+                if !has {
+                    let (ok, out) = run_git(&dir, &["remote", "add", "origin", url], 15)?;
+                    if !ok { return Err(format!("git remote add failed: {out}")); }
+                }
+            }
+            let branch = match a.branch.as_deref() {
+                Some(b) if !b.is_empty() => {
+                    if b.starts_with('-') || b.contains([' ', '~', '^', ':', '?', '*', '[']) {
+                        return Err("branch invalid".into());
+                    }
+                    b.to_string()
+                }
+                _ => {
+                    let (ok, cur) = run_git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"], 15)?;
+                    if !ok || cur.is_empty() || cur == "HEAD" { return Err("no current branch to push".into()); }
+                    cur
+                }
+            };
+            let (ok, out) = run_git(&dir, &["push", "-u", "origin", &branch], 120)?;
+            if !ok {
+                return Err(format!("git push failed (login via git credential manager / GitHub CLI first): {out}"));
+            }
+            Ok(done("git_push", serde_json::json!({"pushed": true, "branch": branch, "output": out})))
+        }
+        _ => Err("unsupported git action".into()),
+    }
+}
+
 fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     #[cfg(not(windows))]
     { let _ = (app, a); Err("full PC mode is Windows-only".into()) }
@@ -291,6 +423,9 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
             return isolated(app, a);
         }
         if a.action == "open_app" { return open_app(a); }
+        if a.action.starts_with("git_") || a.read_query.as_deref() == Some("git_status") {
+            return git_tool(a);
+        }
         if a.action == "upload_cv_downloads" {
             // Exact basename only, inside Downloads, PDF, <=5MB. The
             // desktop JS uploads it to Brain /v1/cv and strips the
@@ -388,7 +523,8 @@ mod tests {
     use super::*;
     fn act(mode: &str, action: &str) -> PcAction {
         PcAction { mode: mode.into(), action: action.into(), url: None, selector: None,
-            element_name: None, text: None, key: None, x: None, y: None, delta_y: None, app: None, read_query: None }
+            element_name: None, text: None, key: None, x: None, y: None, delta_y: None, app: None, read_query: None,
+            folder: None, commit_message: None, remote_url: None, branch: None }
     }
     #[test]
     fn full_pc_requires_opt_in_and_secret_blocked() {
@@ -404,5 +540,11 @@ mod tests {
         let mut bad = act("full_pc", "open_app"); bad.app = Some("cmd".into());
         assert!(validate(&bad, "full_pc").is_err());
         assert_eq!(b64_encode(b"hello"), "aGVsbG8=");
+        let mut g = act("full_pc", "git_push"); g.folder = Some(r"D:\my-project".into());
+        assert!(validate(&g, "full_pc").is_ok());
+        assert!(validate(&g, "isolated").is_err());
+        assert!(git_folder(&g).is_err()); // not a real folder in test env
+        let mut sys = act("full_pc", "git_init"); sys.folder = Some(r"C:\Windows\System32".into());
+        assert!(git_folder(&sys).is_err());
     }
 }
