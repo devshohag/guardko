@@ -750,7 +750,7 @@ test("brain reconnect: network retryable, auth not, hint after repeats", () => {
   assert.ok(STREAM_STALL_MS > 25_000);
 });
 
-import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel } from "../src/logic/assistantLoop.mjs";
+import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel, voiceFailure } from "../src/logic/assistantLoop.mjs";
 test("bangla voice loop: wake segment, live transcript, bn-first", () => {
   assert.equal(spokenLang("auto"), "bn-BD");
   assert.equal(spokenLang("en-US"), "en-US");
@@ -966,4 +966,32 @@ test("mikuda workable: pull graph, single-flight, wake queue, no early call", ()
   // Attribution file the micCapture header points at exists.
   const notice = readFileSync(new URL("../../../NOTICE", import.meta.url), "utf8");
   assert.match(notice, /Mikuda/); assert.match(notice, /MIT/);
+});
+
+test("listening loop: failure reason visible, retry once, mock stops", () => {
+  // Mock transcribe fails identically forever: stop at once, say why.
+  const mock = voiceFailure("mock", 0, "auto");
+  assert.equal(mock.retry, false);
+  assert.match(mock.message, /Gemini API key/);
+  // First real failure retries with reason; second stops the loop.
+  assert.equal(voiceFailure("transcribe", 0, "auto").retry, true);
+  const second = voiceFailure("reply", 1, "auto");
+  assert.equal(second.retry, false);
+  assert.match(second.message, /Loop thamiye dilam/);
+  assert.equal(voiceFailure("empty", 0, "en-US").retry, true);
+  // Wiring: failures go through failVoiceTurn, status not overwritten
+  // by the listening label, watchdog submits a stuck sentence.
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /function failVoiceTurn\(kind\)/);
+  assert.match(main, /beginListeningTurn\(decision\.message\)/);
+  assert.match(main, /err\?\.voiceKind \?\? "transcribe"/);
+  assert.match(main, /if \(!reply\?\.text\) return failVoiceTurn\("reply"\)/);
+  assert.match(main, /heardSpeech && Date\.now\(\) - turnStart > 18_000/);
+  assert.doesNotMatch(main, /Didn't catch that/);
+  // Quiet mic in a fan room (2.5x room) now begins a sentence;
+  // the steady fan itself still never does.
+  const ears = new SpeechSplitter();
+  feed(ears, 0.02, 400);
+  assert.deepEqual(feed(ears, 0.02, 100), []);
+  assert.deepEqual(feed(ears, 0.05, 5), [[1, "began"]]);
 });
