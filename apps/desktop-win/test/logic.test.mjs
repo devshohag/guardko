@@ -151,9 +151,11 @@ test("chat store: server copy overwrites local same id", () => {
 
 test("voice: lang resolution, interim keeps typed text, final dedupe", () => {
   assert.equal(resolveVoiceLang("auto", "bn-BD"), "bn-BD");
-  assert.equal(resolveVoiceLang("auto", "en-GB"), "bn-BD"); // auto=Bangla, OS lang ignored
+  assert.equal(resolveVoiceLang("auto", "en-GB"), "en-GB"); // universal: OS lang
+  assert.equal(resolveVoiceLang("auto", ""), "en-US");
   assert.equal(resolveVoiceLang("bn-BD", "en-US"), "bn-BD");
-  assert.equal(normalizeVoiceLang("fr-FR"), "bn-BD");
+  assert.equal(normalizeVoiceLang("fr-FR"), "fr-FR");
+  assert.equal(normalizeVoiceLang("xx-YY"), "auto");
   assert.equal(detectTextLang("কেমন আছো bro"), "bn-BD");
   assert.equal(detectTextLang("kemon acho bro"), "bn-BD");
   assert.equal(detectTextLang("hello there"), "en-US");
@@ -408,8 +410,9 @@ test("drawer: settings scrolls, Save sticky, header drags, window fits screen", 
   const conf = JSON.parse(readFileSync(
     new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
   const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
-  // Header is a Tauri drag region and the capability allows it.
-  assert.match(html, /id="drawer-head" data-tauri-drag-region/);
+  // Pointer-threshold drag (no drag-region swallowing clicks); the
+  // capability allows native startDragging.
+  assert.doesNotMatch(html, /data-tauri-drag-region/);
   assert.ok(cap.permissions.includes("core:window:allow-start-dragging"));
   // Save lives in a sticky actions bar inside a scrollable settings form.
   assert.match(html, /class="settings-actions">\s*<button type="submit">Save/);
@@ -424,4 +427,171 @@ test("drawer: settings scrolls, Save sticky, header drags, window fits screen", 
   assert.ok(win.maxHeight >= 560 && win.maxWidth >= 380);
   assert.match(rust, /h = h\.min\(\(size\.height - 80\.0\)/);
   assert.match(rust, /pos\.x \+ size\.width, pos\.y \+ size\.height/);
+});
+
+import { shouldStartDrag, clampPosition, DRAG_THRESHOLD_PX } from "../src/logic/drag.mjs";
+
+test("drag: <=4px is a click, >4px drags; position clamps to work area", () => {
+  assert.equal(DRAG_THRESHOLD_PX, 4);
+  assert.equal(shouldStartDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), false);
+  assert.equal(shouldStartDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true); // 4.24px
+  assert.equal(shouldStartDrag({ x: 10, y: 10 }, { x: 10, y: 15 }), true);
+  const area = { x: 0, y: 0, width: 1920, height: 1040 };
+  assert.deepEqual(clampPosition({ x: -50, y: 2000 }, { width: 380, height: 560 }, area),
+    { x: 0, y: 480 });
+  assert.deepEqual(clampPosition({ x: 5000, y: -9 }, { width: 96, height: 96 }, area),
+    { x: 1824, y: 0 });
+});
+
+test("fox: no CSS drop-shadow/filter halo, position persists in Rust", () => {
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /filter:\s*drop-shadow/);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /attachDrag/);
+  assert.match(main, /startNativeDrag/);
+  assert.match(main, /windowTarget: window/);
+  assert.match(main, /attachDrag\(\$\("fox-btn"\)/);
+  assert.match(main, /attachDrag\(\$\("drawer-head"\)/);
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /schedule_anchor_persist/);
+  assert.match(rust, /WindowEvent::Moved/);
+  assert.match(rust, /window_anchor_x/);
+  // Gemini Step-1: debounced writes, shared settings mutex, flush on
+  // close/quit, anchor only from collapsed non-minimized window.
+  assert.match(rust, /POSITION_DEBOUNCE: Duration = Duration::from_millis\(400\)/);
+  assert.match(rust, /static SETTINGS_LOCK: Mutex<\(\)>/);
+  assert.match(rust, /flush_anchor_persist/);
+  assert.match(rust, /CloseRequested/);
+  assert.match(rust, /should_persist_anchor\(DRAWER_MODE/);
+  assert.match(rust, /is_minimized/);
+  assert.doesNotMatch(rust, /persist_window_position/);
+  const conf = JSON.parse(readFileSync(
+    new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  assert.equal(conf.app.windows[0].transparent, true);
+  assert.equal(conf.app.windows[0].shadow, false);
+});
+
+import { attachDrag } from "../src/logic/drag.mjs";
+
+function fakeDragSurface() {
+  const el = new EventTarget();
+  el.captured = [];
+  el.setPointerCapture = (id) => { el.captured.push(id); };
+  const win = new EventTarget();
+  const fire = (target, type, props = {}) => {
+    const e = new Event(type);
+    Object.assign(e, { button: 0, clientX: 0, clientY: 0, pointerId: 1, detail: 1 }, props);
+    target.dispatchEvent(e);
+  };
+  return { el, win, fire };
+}
+
+test("attachDrag: click <=4px toggles, capture requested, window up resets", async () => {
+  const { el, win, fire } = fakeDragSurface();
+  let clicks = 0, drags = 0;
+  attachDrag(el, { onClick: () => clicks++, startDragging: async () => drags++, windowTarget: win });
+  fire(el, "pointerdown", { clientX: 10, clientY: 10 });
+  assert.deepEqual(el.captured, [1]); // pointer capture on down
+  fire(win, "pointermove", { clientX: 12, clientY: 11 }); // within threshold
+  fire(win, "pointerup", { clientX: 12, clientY: 11 }); // release outside element
+  assert.equal(clicks, 1);
+  assert.equal(drags, 0);
+  // State was reset: a stray up does not click again.
+  fire(win, "pointerup", {});
+  assert.equal(clicks, 1);
+});
+
+test("attachDrag: >4px drags once, no click after, finally-reset even on throw", async () => {
+  const { el, win, fire } = fakeDragSurface();
+  let clicks = 0, drags = 0;
+  attachDrag(el, {
+    onClick: () => clicks++,
+    startDragging: async () => { drags++; throw new Error("native drag failed"); },
+    windowTarget: win,
+  });
+  fire(el, "pointerdown", { clientX: 0, clientY: 0 });
+  fire(el, "pointermove", { clientX: 20, clientY: 0 });
+  fire(win, "pointermove", { clientX: 30, clientY: 0 }); // duplicate via window: ignored
+  await new Promise((r) => setTimeout(r, 0)); // let finally reset run
+  assert.equal(drags, 1);
+  fire(win, "pointerup", { clientX: 30, clientY: 0 }); // drag must not become a click
+  assert.equal(clicks, 0);
+  // Next press starts clean and can click (no stale dragging state).
+  fire(el, "pointerdown", { clientX: 5, clientY: 5 });
+  fire(el, "pointerup", { clientX: 5, clientY: 5 });
+  assert.equal(clicks, 1);
+});
+
+test("attachDrag: pointercancel and keyboard click", async () => {
+  const { el, win, fire } = fakeDragSurface();
+  let clicks = 0;
+  attachDrag(el, { onClick: () => clicks++, startDragging: async () => {}, windowTarget: win });
+  fire(el, "pointerdown", { clientX: 0, clientY: 0 });
+  fire(win, "pointercancel", {});
+  fire(win, "pointerup", {});
+  assert.equal(clicks, 0); // cancelled press never clicks
+  fire(el, "click", { detail: 0 }); // keyboard activation
+  assert.equal(clicks, 1);
+  fire(el, "click", { detail: 1 }); // pointer click already handled by pointerup
+  assert.equal(clicks, 1);
+});
+
+test("Step3 minor: emergencyStop discards recording", () => {
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /discardRecording = true; state\.recorder\.stop\(\)/);
+  assert.match(main, /if \(state\.discardRecording\) \{ state\.discardRecording = false; chunks\.length = 0; return; \}/);
+});
+
+test("Step4 pc modes: isolated default, full opt-in, secret/confirm block, mouse pause", async () => {
+  const { PcSession, normalizePcMode, validatePcCommand } =
+    await import("../src/logic/pcModes.mjs");
+  assert.equal(normalizePcMode(undefined), "isolated");
+  assert.equal(validatePcCommand({ tool_id: "pc.action", params: { mode: "full_pc", action: "click", x: 1, y: 2 } }, "isolated").ok, false);
+  assert.equal(validatePcCommand({ tool_id: "pc.action", params: { mode: "full_pc", action: "click", x: 1, y: 2 } }, "full_pc").ok, true);
+  assert.equal(validatePcCommand({ tool_id: "pc.action", params: { action: "fill", selector: "#otp" } }, "isolated").ok, false);
+  assert.equal(validatePcCommand({ tool_id: "pc.action", params: { action: "click", element_name: "Confirm", url: "https://guardko.example" } }, "isolated").ok, false);
+  const s = new PcSession(); s.begin("x"); s.noteCursor({ x: 100, y: 100 });
+  assert.equal(s.checkMouseTouch({ x: 110, y: 100 }), false);
+  assert.equal(s.checkMouseTouch({ x: 200, y: 100 }), true);
+  s.resume(); s.stop(); assert.equal(s.blocked, true);
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="pc-mode"/); assert.match(html, /Full PC control \(opt-in\)/);
+  assert.match(html, /id="pc-stop"/);
+  const rust = readFileSync(new URL("../src-tauri/src/pc.rs", import.meta.url), "utf8");
+  assert.match(rust, /own Confirm card/); assert.match(rust, /Mikuda/);
+});
+
+test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
+  const w = await import("../src/logic/wizard.mjs");
+  assert.deepEqual(w.WIZARD_STEPS, ["language","mode","provider","mail_cv","kella","done"]);
+  assert.equal(w.needsWizard({}), true);
+  assert.equal(w.needsWizard({ wizardDone: true }), false);
+  assert.equal(w.needsWizard({ brainToken: "x".repeat(20) }), false);
+  assert.equal(w.validateApiKey("gemini", "AIza" + "x".repeat(20)).ok, true);
+  assert.equal(w.validateApiKey("gemini", "sk-" + "x".repeat(20)).ok, false);
+  assert.equal(w.validateApiKey("claude", "sk-ant-" + "x".repeat(20)).ok, true);
+  assert.equal(w.validateKellaKey("").skipped, true);
+  assert.equal(w.validateMail("bad").ok, false);
+  const saved = w.wizardSettings({ voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", apiKey:"SECRET", kellaKey:"SECRET2" });
+  assert.deepEqual(saved, { voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", wizardDone:true });
+  assert.ok(!JSON.stringify(saved).includes("SECRET"));
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="wizard"/); assert.match(html, /wiz-test-key/); assert.match(html, /wiz-kella/);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /needsWizard/); assert.ok(!/localStorage\.setItem\([^)]*apiKey/.test(main));
+  // Gemini Step6: key wired to Brain session config, Kella honest, CV chunked 5MB.
+  assert.match(main, /\/v1\/config\/session/); assert.match(main, /applyWizardKey/);
+  assert.match(w.KELLA_NOTE, /does not connect/);
+  assert.equal(w.validateCvFile({ name: "cv.pdf", size: w.MAX_CV_BYTES }).ok, true);
+  assert.equal(w.validateCvFile({ name: "cv.pdf", size: w.MAX_CV_BYTES + 1 }).ok, false);
+  assert.equal(w.validateCvFile({ name: "cv.exe", size: 10 }).ok, false);
+  const big = new Uint8Array(5 * 1024 * 1024);
+  for (let i = 0; i < big.length; i += 4096) big[i] = i % 251;
+  const b64 = w.bytesToBase64Chunked(big);
+  assert.equal(Buffer.from(b64, "base64").length, big.length);
+  assert.equal(Buffer.from(b64, "base64")[4096 * 100], big[4096 * 100]);
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /provider: default_provider\(\)/);
+  assert.match(rust, /wizard_done: false/);
+  assert.match(rust, /normalize_provider/);
 });

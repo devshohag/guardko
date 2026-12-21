@@ -11,14 +11,17 @@ import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
 import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
+import { attachDrag } from "./logic/drag.mjs";
+import { PcSession, normalizePcMode, validatePcCommand } from "./logic/pcModes.mjs";
+import { WIZARD_STEPS, PROVIDERS, needsWizard, normalizeProvider, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "bn-BD" },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto", pcMode: "isolated", provider: "gemini", wizardDone: false },
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
-  abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
+  abort: null, recognition: null, recorder: null, discardRecording: false, dismissed: new Set(), ops: new OperationTracker() };
 const escDetector = new DoubleEscDetector();
 const foxView = createFoxView({ img: $("fox"), fallback: $("fox-fallback") });
 for (let i = 0; i < 36; i++) { const b = document.createElement("i");
@@ -31,6 +34,11 @@ async function loadSettings() {
     else Object.assign(state.settings, JSON.parse(localStorage.getItem("guardko-settings") ?? "{}"));
   } catch { /* defaults */ }
   state.settings.voiceLang = normalizeVoiceLang(state.settings.voiceLang);
+  state.settings.pcMode = normalizePcMode(state.settings.pcMode);
+  state.settings.provider = normalizeProvider(state.settings.provider);
+  state.settings.wizardDone = !!state.settings.wizardDone;
+  $("pc-mode").value = state.settings.pcMode;
+  $("pc-mode-warning").hidden = state.settings.pcMode !== "full_pc";
   $("brain-url").value = state.settings.brainUrl; $("brain-token").value = state.settings.brainToken;
   $("silent").checked = !!state.settings.silent;
   state.settings.lowPower = !!state.settings.lowPower;
@@ -302,7 +310,7 @@ function speak(text) {
   if (state.settings.silent || !text || !("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 300));
-  utterance.lang = state.settings.voiceLang === "en-US" ? "en-US" : detectTextLang(text);
+  utterance.lang = detectTextLang(text);
   const voice = pickVoice(speechSynthesis.getVoices?.() ?? [], utterance.lang);
   if (voice) utterance.voice = voice;
   speechSynthesis.speak(utterance);
@@ -319,8 +327,63 @@ function beep(freq) {
     osc.start(); osc.stop(audioCtx.currentTime + 0.15);
   } catch { /* no audio */ }
 }
-function toggleListening() {
+async function blobToBase64(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+/** Primary: record -> Brain cloud transcription (Gemini audio,
+ *  Whisper-style, auto language, zero PC load). Fallback: Web Speech. */
+async function toggleCloudListening() {
+  if (state.recorder) { state.recorder.stop(); return true; }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return false;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return false; }
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg", "audio/mp4"]
+    .find((m) => MediaRecorder.isTypeSupported?.(m));
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    state.recorder = null; state.listening = false;
+    stream.getTracks().forEach((t) => t.stop());
+    $("mic-btn").classList.remove("listening"); render();
+    // Emergency stop discards the recording: never transcribe/send it.
+    if (state.discardRecording) { state.discardRecording = false; chunks.length = 0; return; }
+    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+    if (blob.size < 1000) { setStatus("Didn't catch that — try again."); return; }
+    setStatus("Transcribing…");
+    try {
+      const data = await brain.fetchJson("/v1/transcribe", { method: "POST", body: {
+        audio_base64: await blobToBase64(blob),
+        mime_type: blob.type, language: state.settings.voiceLang,
+      } });
+      const text = String(data.text ?? "").trim();
+      if (!text) throw new Error("empty transcript");
+      openDrawer(); sendChat(text);
+    } catch {
+      setStatus("Cloud transcription unavailable — using browser voice.");
+      startWebSpeech();
+    }
+  };
+  state.recorder = rec; state.listening = true;
+  $("mic-btn").classList.add("listening"); render();
+  setStatus("Listening… tap mic again to send.");
+  rec.start();
+  setTimeout(() => { if (state.recorder === rec) rec.stop(); }, 60_000);
+  return true;
+}
+async function toggleListening() {
+  if (state.listening && state.recorder) { state.recorder.stop(); return; }
   if (state.listening) { state.recognition?.stop(); return; }
+  if (await toggleCloudListening()) return;
+  startWebSpeech();
+}
+function startWebSpeech() {
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
   if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
   const rec = new Recognition();
@@ -345,10 +408,61 @@ async function setMode(drawer) {
   render();
 }
 const openDrawer = () => setMode(true);
+const pcSession = new PcSession();
+function renderPcBar() {
+  $("pc-bar").hidden = !pcSession.active && !pcSession.paused && !pcSession.stopped;
+  $("pc-bar-text").textContent = pcSession.stopped ? "PC stopped."
+    : pcSession.paused ? "PC paused — you touched the mouse."
+    : `PC ${state.settings.pcMode}: ${pcSession.current}`;
+  $("pc-resume").hidden = !(pcSession.paused || pcSession.stopped);
+}
+$("pc-stop").onclick = () => emergencyStop();
+$("pc-resume").onclick = async () => { pcSession.stopped = false; pcSession.resume(); await invoke?.("pc_resume").catch(() => {}); renderPcBar(); };
+$("pc-mode").onchange = (e) => { $("pc-mode-warning").hidden = e.target.value !== "full_pc"; };
+let pcPolling = false;
+async function pollPcCommands() {
+  if (pcPolling || !state.settingsValid || pcSession.blocked) return;
+  pcPolling = true;
+  try {
+    const { commands } = await brainFetch("/v1/pc/commands/poll");
+    for (const command of commands ?? []) {
+      const check = validatePcCommand(command, state.settings.pcMode);
+      let result;
+      if (!check.ok) {
+        result = { ok: false, error: check.error };
+      } else if (!invoke) {
+        result = { ok: false, error: "PC actions need the desktop app" };
+      } else {
+        pcSession.begin(`${check.mode} ${check.action}`); renderPcBar(); if (check.mode !== "full_pc") openDrawer(); // full_pc: no focus steal
+        try {
+          const cursor = await invoke("pc_cursor").catch(() => null);
+          if (pcSession.checkMouseTouch(cursor)) throw new Error("paused: user touched mouse");
+          const outcome = await invoke("pc_execute", {
+            action: { mode: check.mode, action: check.action,
+              url: command.params.url ?? null, selector: command.params.selector ?? null,
+              elementName: command.params.element_name ?? null, text: command.params.text ?? null,
+              key: command.params.key ?? null, x: command.params.x == null ? null : Number(command.params.x),
+              y: command.params.y == null ? null : Number(command.params.y), deltaY: command.params.delta_y == null ? null : Number(command.params.delta_y) },
+            settingsMode: state.settings.pcMode,
+          });
+          pcSession.noteCursor(await invoke("pc_cursor").catch(() => null));
+          result = { ok: true, output: outcome.output };
+        } catch (err) {
+          result = { ok: false, error: String(err?.message ?? err).slice(0, 500) };
+        } finally { if (!pcSession.paused) pcSession.finish(); renderPcBar(); }
+      }
+      await brainFetch(`/v1/pc/commands/${encodeURIComponent(command.command_id)}/result`,
+        { method: "POST", body: result }).catch(() => {});
+    }
+  } catch { /* Brain offline; next poll retries */ }
+  finally { pcPolling = false; }
+}
+setInterval(pollPcCommands, 2000);
 function emergencyStop() {
+  pcSession.stop(); renderPcBar(); invoke?.("pc_stop").catch(() => {});
   state.generation++; state.abort?.abort(); // cancel stream loop
   const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
-  state.recognition?.stop();
+  state.recognition?.stop(); if (state.recorder) { state.discardRecording = true; state.recorder.stop(); }
   speechSynthesis?.cancel();
   state.listening = false; state.working = false;
   state.character = { ...state.character, mood: "idle", bubble_text: "Stopped." };
@@ -359,7 +473,19 @@ function emergencyStop() {
   render();
   if (state.settingsValid) { streamLoop(state.generation); refreshState(); }
 }
-$("fox-btn").onclick = () => setMode($("drawer").hidden);
+// Drag vs click: <=4px movement toggles the drawer, >4px starts a
+// native window drag (fox + drawer header). attachDrag (logic/drag.mjs)
+// uses pointer capture + window move/up listeners and resets in a
+// finally, so a release outside the element or a native drag eating
+// pointerup never leaves stale state. Position persists Rust-side
+// (debounced, collapsed bottom-right anchor only); dock() clamps it
+// inside the monitor work area.
+const startNativeDrag = () => tauri?.window?.getCurrentWindow?.()?.startDragging?.();
+attachDrag($("fox-btn"), {
+  onClick: () => setMode($("drawer").hidden),
+  startDragging: startNativeDrag, windowTarget: window,
+});
+attachDrag($("drawer-head"), { startDragging: startNativeDrag, windowTarget: window });
 $("collapse-btn").onclick = () => setMode(false);
 $("low-power").onchange = async (e) => {
   state.settings.lowPower = e.target.checked; applyLowPower();
@@ -390,12 +516,15 @@ $("settings").onsubmit = async (e) => {
   $("settings-error").textContent = "";
   state.settings.brainUrl = check.url; state.settings.brainToken = $("brain-token").value.trim();
   state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
+  state.settings.pcMode = normalizePcMode($("pc-mode").value);
   state.settings.lowPower = $("low-power").checked; applyLowPower();
   state.settingsValid = true;
   await saveSettings().catch(showError);
   state.generation++; state.abort?.abort(); await refreshState(); await loadChat();
   streamLoop(state.generation);
-  setStatus("Settings saved.");
+  if (typeof wizSecrets !== "undefined" && wizSecrets.apiKey) {
+    const applied = await applyWizardKey(); setStatus(applied.note);
+  } else setStatus("Settings saved.");
 };
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -410,7 +539,96 @@ if (tauri?.event?.listen) {
   tauri.event.listen("guardko://toggle-silent", () => { $("silent").checked = !$("silent").checked; $("silent").onchange({ target: $("silent") }); });
   tauri.event.listen("guardko://show", openDrawer);
 }
+
+// Step 6 wizard: secrets session-only (Credential Manager plan), never persisted.
+let wizStep = 0; const wizSecrets = {};
+/** Send BYO key to Brain session config; honest result, never persisted. */
+async function applyWizardKey() {
+  if (!wizSecrets.apiKey) return { ok: false, note: "No key entered." };
+  if (!state.settingsValid) return { ok: false,
+    note: "Key kept for this session only — connect your Brain in Settings and it will be applied then." };
+  try {
+    const r = await brain.fetchJson("/v1/config/session", { method: "POST",
+      body: { provider: wizSecrets.provider ?? state.settings.provider, api_key: wizSecrets.apiKey } });
+    return { ok: true, note: `Key applied to your Brain (${r.provider}, session only — re-enter after a Brain restart).` };
+  } catch (e) { return { ok: false, note: `Brain did not accept the key: ${e.message}` }; }
+}
+function showWizard() {
+  $("wizard").hidden = false; openDrawer();
+  $("wiz-provider").innerHTML = PROVIDERS.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+  $("wiz-key-note").textContent = SECRET_STORAGE_NOTE;
+  $("wiz-provider").value = normalizeProvider(state.settings.provider);
+  const kellaHint = document.querySelector('[data-step="kella"] .hint');
+  if (kellaHint) kellaHint.textContent = KELLA_NOTE;
+  renderWizard();
+}
+function renderWizard() {
+  document.querySelectorAll(".wizard-pane").forEach((el) =>
+    el.hidden = el.dataset.step !== WIZARD_STEPS[wizStep]);
+  $("wizard-step-label").textContent = `Step ${wizStep + 1} of ${WIZARD_STEPS.length}`;
+  $("wiz-next").textContent = WIZARD_STEPS[wizStep] === "done" ? "Finish" : "Next";
+  $("wiz-skip").hidden = !["provider", "mail_cv", "kella"].includes(WIZARD_STEPS[wizStep]);
+  $("wizard-error").textContent = "";
+}
+async function finishWizard() {
+  Object.assign(state.settings, wizardSettings({
+    voiceLang: $("wiz-lang").value, pcMode: $("wiz-mode").value, provider: $("wiz-provider").value }));
+  $("voice-lang").value = state.settings.voiceLang; $("pc-mode").value = state.settings.pcMode;
+  await saveSettings().catch(showError);
+  $("wizard").hidden = true;
+  const applied = await applyWizardKey();
+  if (!state.settingsValid) { $("settings").hidden = false;
+    setStatus(wizSecrets.apiKey ? applied.note : "Connect your Brain to finish."); }
+  else setStatus(wizSecrets.apiKey ? applied.note : "Setup complete.");
+}
+$("wiz-back").onclick = () => { wizStep = Math.max(0, wizStep - 1); renderWizard(); };
+$("wiz-skip").onclick = () => { wizStep++; renderWizard(); };
+$("wiz-test-key").onclick = async () => {
+  const v = validateApiKey($("wiz-provider").value, $("wiz-key").value);
+  if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+  wizSecrets.apiKey = $("wiz-key").value.trim();
+  wizSecrets.provider = $("wiz-provider").value;
+  const applied = await applyWizardKey();
+  $("wiz-key-note").textContent = applied.ok
+    ? applied.note + " Live provider test runs on first chat."
+    : "Key format OK. " + applied.note;
+};
+$("wiz-next").onclick = async () => {
+  const step = WIZARD_STEPS[wizStep];
+  if (step === "provider" && $("wiz-key").value.trim()) {
+    const v = validateApiKey($("wiz-provider").value, $("wiz-key").value);
+    if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+    wizSecrets.apiKey = $("wiz-key").value.trim();
+    wizSecrets.provider = $("wiz-provider").value;
+  }
+  if (step === "mail_cv") {
+    const v = validateMail($("wiz-mail").value);
+    if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+    const f = $("wiz-cv").files?.[0];
+    const cv = validateCvFile(f);
+    if (!cv.ok) { $("wizard-error").textContent = cv.error; return; }
+    if (f && !state.settingsValid) {
+      $("wizard-error").textContent = "CV not uploaded yet — connect your Brain first, then upload from Settings/chat. Skip to continue without it.";
+      return;
+    }
+    if (f) {
+      try {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        await brain.fetchJson("/v1/cv", { method: "POST",
+          body: { filename: f.name, content_base64: bytesToBase64Chunked(buf) } });
+      } catch (e) { $("wizard-error").textContent = `CV upload failed: ${e.message}`; return; }
+    }
+  }
+  if (step === "kella") {
+    const v = validateKellaKey($("wiz-kella").value);
+    if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+    // Honest: not stored/sent — Kella connects via Brain env (KELLA_NOTE).
+  }
+  if (step === "done") return finishWizard();
+  wizStep++; renderWizard();
+};
 await loadSettings(); render();
+if (needsWizard(state.settings)) showWizard();
 if (invoke) {
   try {
     const errors = await invoke("shortcut_errors");
