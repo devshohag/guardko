@@ -53,7 +53,7 @@ test("numeric string coords accepted + normalized; junk rejected", () => {
   assert.equal(coord("120"), 120); assert.equal(coord("-3.5"), -3.5);
   assert.equal(coord("12px"), null); assert.equal(coord(""), null);
   assert.equal(validatePcParams("pc.action", { action: "click", mode: "full_pc", x: "100", y: "200" }), null);
-  assert.deepEqual(normalizePcParams({ x: "100", y: "2" }), { x: 100, y: 2 });
+  assert.deepEqual(normalizePcParams({ x: "100", y: "2" }), { x: 100, y: 2, mode: "isolated" });
   assert.match(validatePcParams("pc.action", { action: "click", mode: "full_pc", x: "a", y: "2" }), /requires x\/y/);
 });
 test("sanitize allowlist covers pc params, blocks junk", () => {
@@ -106,4 +106,20 @@ test("git tool: typed allowlist, folder validate, Confirm gate", async () => {
   const r = await gate.execute({ tool_id: "pc.action", risk_tier: "CONFIRMED",
     params: { action: "git_push", mode: "full_pc", folder: "D:\\x" } }, async () => ({ ok: true }));
   assert.notEqual(r.decision, "ALLOW");
+});
+
+test("Downloads: mode omitted inferred full_pc; product mock never fakes PC", async () => {
+  assert.equal(validatePcParams("pc.read", { read_query: "downloads_first_pdf" }), null);
+  assert.equal(normalizePcParams({ read_query: "downloads_first_pdf" }, "pc.read").mode, "full_pc");
+  const bus = new Bus2(); bus.poll();
+  const registry = new ConnectorRegistry({ mockAll: true, pcCommands: bus });
+  assert.equal(registry.describe().pc, "live");
+  const waiting = registry.execute({ tool_id: "pc.read", risk_tier: "SILENT",
+    params: { read_query: "downloads_first_pdf" } });
+  const [cmd] = bus.poll();
+  assert.equal(cmd.params.mode, "full_pc");
+  bus.submitResult(cmd.command_id, { ok: true, output: { first_pdf: { filename: "CV.pdf" } } });
+  const r = await waiting;
+  assert.equal(r.ok, true); assert.equal(r.mock, false);
+  assert.equal(r.data.first_pdf.filename, "CV.pdf");
 });
