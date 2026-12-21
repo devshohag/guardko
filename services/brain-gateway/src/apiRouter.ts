@@ -33,6 +33,7 @@ import {
 import {
   GeminiLlmRouter,
   fallbackReplyFor,
+  normalizeGeminiModel,
   isBanglaOrBanglish,
   stubReplyFor,
   LLM_SYSTEM_PROMPT,
@@ -161,12 +162,15 @@ export function llmSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): LlmSet
       "(local model endpoints are not supported)");
   }
   const smallModel = modelId(
-    env.GUARDKO_LLM_SMALL_MODEL?.trim() ||
-      (provider === "gemini" ? env.GEMINI_MODEL?.trim() : "") ||
-      defaults.smallModel,
+    provider === "gemini"
+      ? normalizeGeminiModel(env.GUARDKO_LLM_SMALL_MODEL?.trim() ||
+          env.GEMINI_MODEL?.trim() || defaults.smallModel)
+      : env.GUARDKO_LLM_SMALL_MODEL?.trim() || defaults.smallModel,
     "GUARDKO_LLM_SMALL_MODEL");
   const bigModel = modelId(
-    env.GUARDKO_LLM_BIG_MODEL?.trim() || defaults.bigModel,
+    provider === "gemini"
+      ? normalizeGeminiModel(env.GUARDKO_LLM_BIG_MODEL?.trim() || defaults.bigModel)
+      : env.GUARDKO_LLM_BIG_MODEL?.trim() || defaults.bigModel,
     "GUARDKO_LLM_BIG_MODEL");
   return {
     provider,
@@ -239,6 +243,17 @@ export function parseOpenBrowserIntent(message: string): { app: string } | null 
   if (m.length > 120 || MAIL_WORD.test(m)) return null;
   if (!BROWSER_WORD.test(m) || !OPEN_WORD.test(m)) return null;
   return { app: /\bchrome\b/i.test(m) ? "chrome" : /\bfirefox\b/i.test(m) ? "firefox" : "edge" };
+}
+/** Mail detail/report ask ("ইমেইলের ডিটেইল বলতে পারবে?") must not
+ *  depend on the model tool loop — that path failed live with a
+ *  generic model error. Deterministic mail.reply_check, honest
+ *  mock/not-connected wording, zero API cost. Open/send excluded. */
+export function parseMailDetailIntent(message: string): boolean {
+  const m = message.trim();
+  if (m.length > 160 || !MAIL_WORD.test(m)) return false;
+  if (/\b(open|kholo|send|pathao|login)\b|খোল|পাঠাও|লগইন/i.test(m)) return false;
+  return /(detail|details|report|check|summary|unread|inbox|reply)/i.test(m) ||
+    /ডিটেইল|রিপোর্ট|চেক|দেখাও|বলতে পার|বলো|কী আছে|কি আছে/.test(m);
 }
 export function parseReportIntent(message: string): boolean {
   const m = message.trim();
@@ -314,7 +329,9 @@ export class ApiRouter {
     }
     const defaults = PROVIDER_DEFAULTS[provider as LlmProviderId];
     const smallModel = input.model?.trim()
-      ? modelId(input.model, "model") : defaults.smallModel;
+      ? modelId(provider === "gemini"
+          ? normalizeGeminiModel(input.model) : input.model, "model")
+      : defaults.smallModel;
     this.settings = { ...this.settings, provider: provider as LlmProviderId,
       apiKey, smallModel, bigModel: defaults.bigModel,
       baseUrl: defaults.baseUrl, allowPrivateBase: false };
@@ -376,6 +393,9 @@ export class ApiRouter {
     // Tier 0 open-Gmail: deterministic tool call, never a refusal.
     const gmail = parseOpenGmailIntent(message, input.history);
     if (gmail) return this.#openGmail(message, gmail, input.executeTool);
+    if (parseMailDetailIntent(message)) {
+      return this.#mailDetail(message, input.executeTool);
+    }
     const browser = parseOpenBrowserIntent(message);
     if (browser) return this.#openBrowser(message, browser.app, input.executeTool);
     if (parseReportIntent(message)) return this.#report(message, input.executeTool);
@@ -458,6 +478,35 @@ export class ApiRouter {
       tool_calls: [{ tool_id: "pc.action", decision }],
       provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0,
     };
+  }
+
+  async #mailDetail(message: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
+    const response = await executeTool("mail.reply_check", {});
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const data = (response.data ?? response.result ?? {}) as Record<string, any>;
+    const inner = (data.data ?? data) as Record<string, any>;
+    const bangla = isBanglaOrBanglish(message);
+    const mock = response.mock === true || data.mock === true ||
+      inner.checked === false;
+    let text: string;
+    if (mock) {
+      text = bangla
+        ? "ইমেইল এখনো connect করা নেই, তাই detail check করতে পারিনি — inbox clear বলা যাবে না। Gmail open করে দেখতে পারো, অথবা mailbox app password setup করলে আমি report দেব।"
+        : "Email isn't connected yet, so I couldn't check the details — I won't claim the inbox is clear. Open Gmail to look, or set up the mailbox app password and I'll report.";
+    } else if (response.success === false || response.executed === false) {
+      text = bangla ? "ইমেইল check করতে পারলাম না — mailbox setup/app password check করো।"
+        : "I couldn't check email — check the mailbox setup/app password.";
+    } else {
+      const messages = Array.isArray(inner.messages) ? inner.messages : [];
+      const lines = messages.slice(0, 5).map((m: any, i: number) =>
+        `${i + 1}. ${String(m.subject ?? "(no subject)").slice(0, 120)} — ${String(m.from ?? "").slice(0, 80)}`);
+      text = [bangla
+        ? `ইমেইল detail: unread ${inner.unread ?? messages.length}টা।`
+        : `Email details: ${inner.unread ?? messages.length} unread.`,
+        ...lines].join("\n");
+    }
+    return { text, mock, tool_calls: [{ tool_id: "mail.reply_check", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
   }
 
   async #openBrowser(message: string, app: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
@@ -680,7 +729,7 @@ export class ApiRouter {
       throw new Error("unreachable");
     } catch (error) {
       return {
-        text: fallbackReplyFor(input.message),
+        text: fallbackReplyFor(input.message, error),
         mock: false, model, tool_calls: toolCalls,
         error: redactSensitive(safeErrorMessage(error), [this.settings.apiKey]).slice(0, 300),
         provider: this.provider, tier, api_calls: apiCalls,

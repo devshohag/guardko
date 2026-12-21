@@ -67,8 +67,29 @@ export function isBanglaOrBanglish(text: string): boolean {
 export function stubReplyFor(message: string): string {
   return isBanglaOrBanglish(message) ? STUB_REPLY_BANGLISH : LLM_STUB_REPLY;
 }
-export function fallbackReplyFor(message: string): string {
-  return isBanglaOrBanglish(message) ? FALLBACK_REPLY_BANGLISH : FALLBACK_REPLY;
+/** Exact, redacted reason category — generic "model failed" hid
+ *  quota vs bad-model vs timeout from the user (live screenshot
+ *  2026-12-21: email ask failed, hello worked, no reason shown). */
+export function modelFailureReason(error: unknown): string {
+  const m = safeErrorMessage(error);
+  if (/HTTP 429|quota|rate limit|resource_exhausted/i.test(m)) return "quota/rate limit (HTTP 429)";
+  if (/HTTP 404|not found.*model|model.*not found/i.test(m)) return "model not found (HTTP 404)";
+  if (/HTTP 40[13]|api key|unauthorized|permission/i.test(m)) return "API key/permission rejected";
+  if (/timed out|deadline/i.test(m)) return "request timed out";
+  const http = /HTTP (\d{3})/.exec(m);
+  if (http) return `provider HTTP ${http[1]}`;
+  if (/empty reply|no usable reply/i.test(m)) return "model returned an empty reply";
+  return "provider request failed";
+}
+export function fallbackReplyFor(message: string, error?: unknown): string {
+  const base = isBanglaOrBanglish(message) ? FALLBACK_REPLY_BANGLISH : FALLBACK_REPLY;
+  return error === undefined ? base : `${base} (${modelFailureReason(error)})`;
+}
+/** Stale stored/env model from the helium experiment must not brick
+ *  chat: desktop already migrates it, Brain now does too. */
+export function normalizeGeminiModel(model: string): string {
+  return model.trim().toLowerCase() === "gemini-helium"
+    ? DEFAULT_GEMINI_MODEL : model.trim();
 }
 
 export const LLM_SYSTEM_PROMPT = [
@@ -281,7 +302,7 @@ export class GeminiLlmRouter {
       throw new Error("GEMINI_API_KEY looks invalid (whitespace or too short)");
     }
     this.mock = this.#apiKey.length === 0;
-    this.model = options.model?.trim() || DEFAULT_GEMINI_MODEL;
+    this.model = normalizeGeminiModel(options.model?.trim() || DEFAULT_GEMINI_MODEL);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(this.model)) {
       throw new Error("GEMINI_MODEL must be a plain model id (letters/digits/._-)");
     }
@@ -422,7 +443,7 @@ export class GeminiLlmRouter {
       throw new Error("unreachable");
     } catch (error) {
       return {
-        text: fallbackReplyFor(input.message), mock: false, model: this.model, tool_calls: toolCalls,
+        text: fallbackReplyFor(input.message, error), mock: false, model: this.model, tool_calls: toolCalls,
         api_calls: apiCalls, estimated_tokens: estimatedTokens,
         error: redactSensitive(safeErrorMessage(error), [this.#apiKey]).slice(0, 300),
       };
@@ -502,17 +523,42 @@ export class GeminiLlmRouter {
       ] }],
       functionDeclarations: [],
     });
-    const raw = parts.map((x) => typeof x.text === "string" ? x.text : "").join("").trim();
-    let rawText = raw.slice(0, 8000);
-    let language = "unknown";
-    let confidence: number | undefined;
-    try {
-      const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()) as
-        { text?: unknown; language?: unknown; confidence?: unknown };
-      rawText = String(parsed.text ?? "").slice(0, 8000);
-      language = String(parsed.language ?? "unknown").slice(0, 20);
-      if (typeof parsed.confidence === "number") confidence = parsed.confidence;
-    } catch { /* non-JSON transcript: raw text stands, repair still runs */ }
+    const parseParts = (ps: typeof parts) => {
+      const raw = ps.map((x) => typeof x.text === "string" ? x.text : "").join("").trim();
+      let text = raw.slice(0, 8000);
+      let language = "unknown";
+      let confidence: number | undefined;
+      const jsonText = raw.replace(/^```(?:json)?|```$/g, "").trim();
+      const embedded = /\{[\s\S]*\}/.exec(jsonText)?.[0] ?? jsonText;
+      try {
+        const parsed = JSON.parse(embedded) as
+          { text?: unknown; language?: unknown; confidence?: unknown };
+        if (typeof parsed.text === "string") text = parsed.text.slice(0, 8000);
+        language = String(parsed.language ?? "unknown").slice(0, 20);
+        if (typeof parsed.confidence === "number") confidence = parsed.confidence;
+      } catch { /* non-JSON transcript: raw text stands, repair still runs */ }
+      return { text, language, confidence };
+    };
+    let { text: rawText, language, confidence } = parseParts(parts);
+    if (!rawText.trim()) {
+      // Live bug: JSON-mode transcribe returned {"text":""} for
+      // audible Bangla -> "lekha pai nai" loop. One plain-prompt
+      // retry (no JSON, no vocabulary) before giving up empty.
+      const retry = await generateGeminiContent({
+        baseUrl: this.#baseUrl, model: this.model, apiKey: this.#apiKey,
+        timeoutMs: this.#timeoutMs, fetchImpl: this.#fetchImpl,
+        systemPrompt: "Transcribe this audio verbatim in the spoken " +
+          "language. Bangla speech in Bangla script. Output only the " +
+          "transcript words, nothing else." + hint,
+        contents: [{ role: "user", parts: [
+          { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
+          { text: "Transcribe this audio." },
+        ] }],
+        functionDeclarations: [],
+      });
+      const again = parseParts(retry.parts);
+      if (again.text.trim()) ({ text: rawText, language, confidence } = again);
+    }
     const repair = repairSpeechText(rawText, confidence);
     return {
       text: repair.repaired_text, raw_text: repair.raw_text,
