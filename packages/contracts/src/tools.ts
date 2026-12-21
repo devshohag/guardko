@@ -10,7 +10,7 @@ export type RiskTier = "SILENT" | "LOGGED" | "CONFIRMED" | "BLOCKED";
 /** Tools themselves are never BLOCKED; BLOCKED is a gate verdict for unknown/dangerous actions. */
 export type ToolRisk = Exclude<RiskTier, "BLOCKED">;
 
-export type ToolSource = "kella" | "wp" | "mailmon" | "vps";
+export type ToolSource = "kella" | "wp" | "mailmon" | "vps" | "mail" | "jobs" | "assistant" | "pc";
 
 export type ToolId =
   | "kella.get_active_threats"
@@ -24,13 +24,17 @@ export type ToolId =
   | "mailmon.pause_sending"
   | "vps.metrics"
   | "vps.tail_service_logs"
-  | "vps.restart_allowlisted_service";
+  | "vps.restart_allowlisted_service"
+  | "mail.search" | "mail.read" | "mail.send" | "mail.reply_check"
+  | "jobs.search" | "assistant.daily_report" | "cv.profile" | "jobs.apply" | "jobs.applications" | "profile.get" | "jobs.apply_assist"
+  | "pc.read" | "pc.action";
 
 export interface ToolDefinition {
   readonly id: ToolId;
   readonly source: ToolSource;
   readonly risk: ToolRisk;
   readonly requiredParams: readonly string[];
+  readonly optionalParams?: readonly string[];
   readonly description: string;
 }
 
@@ -139,8 +143,36 @@ export const V1_TOOLS: readonly ToolDefinition[] = Object.freeze(
   ),
 );
 
+
+/** Phase 2 personal-assistant tools (owner scope expansion 2026-12-21). */
+const PHASE2_DEFINITIONS: readonly ToolDefinition[] = [
+  { id:"mail.search", source:"mail", risk:"SILENT", requiredParams:["query"], optionalParams:["limit"], description:"Search the owner's mailbox (IMAP) for messages matching a query." },
+  { id:"mail.read", source:"mail", risk:"SILENT", requiredParams:["message_id"], description:"Read one mailbox message by id from mail.search." },
+  { id:"mail.send", source:"mail", risk:"CONFIRMED", requiredParams:["to","subject","body"], description:"Send an email on the owner's behalf. Human confirmation required." },
+  { id:"mail.reply_check", source:"mail", risk:"SILENT", requiredParams:[], optionalParams:["since_days"], description:"Check recent inbox replies/unread mail and summarize." },
+  { id:"jobs.search", source:"jobs", risk:"SILENT", requiredParams:["query"], optionalParams:["location"], description:"Find relevant public job listings (no LinkedIn login/scraping) and make a note." },
+  { id:"assistant.daily_report", source:"assistant", risk:"SILENT", requiredParams:[], optionalParams:["query"], description:"Daily report: mail replies + relevant jobs + security summary." },
+  { id:"cv.profile", source:"assistant", risk:"SILENT", requiredParams:[], description:"Read the owner's parsed CV skill profile (upload via POST /v1/cv)." },
+  { id:"jobs.apply", source:"jobs", risk:"CONFIRMED", requiredParams:["to","job_title","company","subject","body"], optionalParams:["job_url"], description:"Apply to ONE job the owner approved: send the explicit subject/body draft (shown to owner before Confirm) with CV attached. Human confirmation required; never auto-apply." },
+  { id:"jobs.applications", source:"jobs", risk:"SILENT", requiredParams:[], description:"List sent job applications and reply status." },
+  { id:"profile.get", source:"assistant", risk:"SILENT", requiredParams:[], description:"Read preset applicant profile (name/email/phone/skills/links; never credentials)." },
+  { id:"jobs.apply_assist", source:"jobs", risk:"CONFIRMED", requiredParams:["job_title","company","site"], optionalParams:["job_url"], description:"Prepare a ready-to-submit application pack from preset profile + CV for LinkedIn/BDJobs-like sites. Owner confirms per apply; owner submits himself (no login automation, no CAPTCHA bypass)." },
+];
+export const PHASE2_TOOLS: readonly ToolDefinition[] = Object.freeze(
+  PHASE2_DEFINITIONS.map((t)=>Object.freeze({...t,requiredParams:Object.freeze([...t.requiredParams]),optionalParams:Object.freeze([...(t.optionalParams??[])])})),
+);
+/** Step 4 PC/browser tools (Mikuda-pattern typed actions). */
+const PC_DEFINITIONS: readonly ToolDefinition[] = [
+  { id:"pc.read", source:"pc", risk:"SILENT", requiredParams:[], optionalParams:["mode","url","selector"], description:"Read current isolated-browser page (or full-PC foreground title when mode=full_pc and user opted in). Secret fields never read." },
+  { id:"pc.action", source:"pc", risk:"CONFIRMED", requiredParams:["action"], optionalParams:["mode","url","selector","element_name","text","key","x","y","delta_y"], description:"ONE typed PC/browser action (navigate/click/fill/type/key/scroll) in isolated browser (default) or full-PC mode (user opt-in in desktop settings). Human confirmation required for every action; secret fields blocked." },
+];
+export const PC_TOOLS: readonly ToolDefinition[] = Object.freeze(
+  PC_DEFINITIONS.map((t)=>Object.freeze({...t,requiredParams:Object.freeze([...t.requiredParams]),optionalParams:Object.freeze([...(t.optionalParams??[])])})),
+);
+export const ALL_TOOLS: readonly ToolDefinition[] = Object.freeze([...V1_TOOLS, ...PHASE2_TOOLS, ...PC_TOOLS]);
+
 const TOOL_BY_ID: ReadonlyMap<string, ToolDefinition> = new Map(
-  V1_TOOLS.map((tool) => [tool.id, tool]),
+  ALL_TOOLS.map((tool) => [tool.id, tool]),
 );
 
 export function isToolId(value: unknown): value is ToolId {

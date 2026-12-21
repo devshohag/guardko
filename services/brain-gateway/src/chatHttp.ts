@@ -5,10 +5,10 @@
  * approval for the human Confirm card and never auto-approve.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { V1_TOOLS } from "@guardko/contracts";
+import { ALL_TOOLS } from "@guardko/contracts";
 import type { EventBus } from "./eventBus.js";
 import { sendError, sendJson } from "./httpUtil.js";
-import type { GeminiLlmRouter } from "./llmGemini.js";
+import type { LlmRouterLike } from "./llmGemini.js";
 import type { BrainState } from "./state.js";
 
 export const DEFAULT_CHAT_RATE_LIMIT_PER_MINUTE = 30;
@@ -117,7 +117,7 @@ export class ChatRateLimiter {
 export interface ChatHttpDeps {
   readonly state: BrainState;
   readonly bus: EventBus;
-  readonly llm: GeminiLlmRouter;
+  readonly llm: LlmRouterLike;
   readonly executeViaGate: (
     action: unknown,
   ) => Promise<{ status: number; body: Record<string, unknown> }>;
@@ -158,7 +158,7 @@ export function createChatHandler(
       history,
       message,
       executeTool: async (toolId, params) => {
-        const tool = V1_TOOLS.find((t) => t.id === toolId);
+        const tool = ALL_TOOLS.find((t) => t.id === toolId);
         const { body } = await deps.executeViaGate({
           tool_id: toolId,
           risk_tier: tool?.risk,
@@ -175,6 +175,12 @@ export function createChatHandler(
       llm: {
         mock: llmReply.mock,
         ...(llmReply.model ? { model: llmReply.model } : {}),
+        ...(llmReply.provider ? { provider: llmReply.provider } : {}),
+        ...(llmReply.tier ? { tier: llmReply.tier } : {}),
+        ...(llmReply.api_calls !== undefined
+          ? { api_calls: llmReply.api_calls } : {}),
+        ...(llmReply.estimated_tokens !== undefined
+          ? { estimated_tokens: llmReply.estimated_tokens } : {}),
         tool_calls: llmReply.tool_calls,
         ...(llmReply.error ? { error: llmReply.error } : {}),
       },

@@ -5,9 +5,10 @@ html, body { background: transparent; overflow: hidden; }
 #app { display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-end; height: 100dvh; max-height: 100dvh; padding: 8px; overflow: hidden; }
 
 /* --- Fox avatar (collapsed corner) --- */
-#fox-btn { position: relative; width: 96px; height: 96px; border: 0; background: transparent; cursor: pointer; padding: 0; flex: none; }
-#fox, #fox-fallback { width: 96px; height: 96px; object-fit: contain; pointer-events: none;
-  filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 10px rgba(56,189,248,.25)); }
+#fox-btn { position: relative; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; width: 96px; height: 96px; border: 0; background: transparent; padding: 0; flex: none; }
+/* No drop-shadow/filter on the fox: on a transparent Windows window it
+   paints a blurry square halo around the sprite. Clean alpha only. */
+#fox, #fox-fallback { width: 96px; height: 96px; object-fit: contain; pointer-events: none; }
 #status-dot { position: absolute; right: 8px; bottom: 6px; width: 14px; height: 14px; border-radius: 50%;
   background: #22C55E; border: 2.5px solid #0B1120; box-shadow: 0 0 8px rgba(34,197,94,.8); z-index: 2; }
 #badge { position: absolute; top: 2px; right: 2px; min-width: 22px; height: 22px; border-radius: 11px;
@@ -19,16 +20,12 @@ html, body { background: transparent; overflow: hidden; }
   box-shadow: 0 8px 24px rgba(0,0,0,.5), 0 0 14px rgba(56,189,248,.25); }
 @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
 @keyframes shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-3px) rotate(-1.5deg); } 75% { transform: translateX(3px) rotate(1.5deg); } }
-@keyframes glowPulse { 0%,100% { filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 6px rgba(56,189,248,.35)); }
-  50% { filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 20px rgba(56,189,248,.85)); } }
 /* IDLE is 100% static: no continuous animation, so DWM/GPU can sleep. */
 #app[data-mood="idle"] #fox, #app[data-mood="idle"] #fox-fallback { animation: none; }
-#app[data-mood="listening"] #fox, #app[data-mood="listening"] #fox-fallback { animation: bob 1.2s ease-in-out infinite, glowPulse 1.2s ease-in-out infinite; }
+#app[data-mood="listening"] #fox, #app[data-mood="listening"] #fox-fallback { animation: bob 1.2s ease-in-out infinite; }
 #app[data-mood="working"] #fox, #app[data-mood="working"] #fox-fallback { animation: bob .7s ease-in-out infinite; }
-#app[data-mood="asking"] #fox, #app[data-mood="asking"] #fox-fallback { animation: bob 1.6s ease-in-out infinite;
-  filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 16px rgba(245,158,11,.65)); }
-#app[data-mood="alert"] #fox, #app[data-mood="alert"] #fox-fallback { animation: shake .45s ease-in-out infinite;
-  filter: drop-shadow(0 6px 14px rgba(0,0,0,.55)) drop-shadow(0 0 18px rgba(239,68,68,.8)); }
+#app[data-mood="asking"] #fox, #app[data-mood="asking"] #fox-fallback { animation: bob 1.6s ease-in-out infinite; }
+#app[data-mood="alert"] #fox, #app[data-mood="alert"] #fox-fallback { animation: shake .45s ease-in-out infinite; }
 
 /* --- Drawer: dark navy glass panel --- */
 #drawer { width: 100%; flex: 1 1 auto; min-height: 0; max-height: calc(100dvh - 118px); display: flex; flex-direction: column; color: #E2E8F0; overflow: hidden;
@@ -89,7 +86,7 @@ html, body { background: transparent; overflow: hidden; }
   font-size: 20px; font-weight: 900; color: #451A03;
   background: linear-gradient(180deg, #FBBF24, #D97706);
   clip-path: polygon(50% 0, 100% 12%, 100% 55%, 50% 100%, 0 55%, 0 12%);
-  filter: drop-shadow(0 0 10px rgba(245,158,11,.8)); }
+ }
 #confirm .title { font-size: 16px; font-weight: 800; margin: 8px 0 5px; word-break: break-word; }
 #confirm .reason { font-size: 12.5px; color: #FDE68A; line-height: 1.5; word-break: break-word; }
 #confirm .bar { height: 5px; background: rgba(15,23,42,.7); border-radius: 3px; margin: 12px 0 4px; overflow: hidden; }
@@ -122,8 +119,11 @@ html, body { background: transparent; overflow: hidden; }
   border-bottom: 1px solid rgba(56,189,248,.22);
   /* Settings must never push Save off-screen: the form itself scrolls
      inside the drawer, and the actions bar sticks to its bottom. */
-  flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  max-height: min(430px, calc(100dvh - 210px)); scrollbar-width: thin; }
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  max-height: min(430px, calc(100dvh - 210px)); scrollbar-width: thin;
+  touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+#settings::-webkit-scrollbar { width: 8px; }
+#settings::-webkit-scrollbar-thumb { background: rgba(56,189,248,.45); border-radius: 4px; }
 #settings[hidden] { display: none; }
 /* While Settings is open it owns the drawer body: idle card + chat
    hide so every field and the sticky Save bar fit without clipping. */
@@ -166,3 +166,16 @@ html, body { background: transparent; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   #app *, #app *::before, #app *::after { animation: none !important; transition: none !important; }
 }
+
+#pc-bar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:#451a03;color:#fde68a;font-size:12px}
+#pc-bar[hidden]{display:none}
+#pc-bar button{background:#b45309;color:#fff;border:0;border-radius:6px;padding:3px 10px;cursor:pointer}
+
+/* --- Step 6 wizard --- */
+#wizard { padding:12px 14px; display:flex; flex-direction:column; gap:9px; font-size:13px; overflow-y:auto; min-height:0; }
+#wizard[hidden]{display:none} #wizard h2{margin:0;font-size:16px}
+#wizard input,#wizard select{width:100%;background:rgba(15,23,42,.85);color:#E2E8F0;border:1px solid rgba(100,116,139,.55);border-radius:10px;padding:8px 10px;margin-top:3px}
+#wizard-error{color:#FCA5A5;font-size:12px;min-height:14px}
+.wizard-actions{display:flex;gap:8px}.wizard-actions button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(100,116,139,.55);background:rgba(30,41,59,.9);color:#E2E8F0;cursor:pointer}
+#wiz-next{background:linear-gradient(180deg,#2E7CF6,#1D63D8);color:#fff;font-weight:700}
+#drawer:has(#wizard:not([hidden])) #idle-card,#drawer:has(#wizard:not([hidden])) #chat,#drawer:has(#wizard:not([hidden])) #settings,#drawer:has(#wizard:not([hidden])) #composer{display:none}

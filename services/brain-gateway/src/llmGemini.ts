@@ -2,7 +2,7 @@
  * Gemini LLM router for POST /v1/chat.
  *
  * The model only ever *proposes* tool calls. Every functionCall is
- * validated against the locked 12-tool catalog and executed through the
+ * validated against the tool catalog (12 V1 + Phase 2 assistant) and executed through the
  * caller's KellaGate path (the same one /v1/execute uses): SILENT/LOGGED
  * run, CONFIRMED registers a pending approval and returns
  * needs_approval to the model — the LLM can never approve its own call.
@@ -13,7 +13,7 @@
  * GUARDKO_REQUIRE_LLM=1 fails startup. The key travels only in the
  * x-goog-api-key header: never in the URL, logs, or error text.
  */
-import { V1_TOOLS, getTool } from "@guardko/contracts";
+import { ALL_TOOLS, getTool } from "@guardko/contracts";
 import {
   isPrivateOrNonPublicHost,
   validateConnectorBaseUrl,
@@ -43,15 +43,32 @@ const MAX_TOOL_RESULT_CHARS = 8_000;
 const MAX_REPLY_CHARS = 4_000;
 
 export const LLM_STUB_REPLY =
-  "Bro, ami achi. Kintu Gemini key set kora nai bole ekhon bujhe uttor dite parchi na — .env-e GEMINI_API_KEY bosalei kotha bolbo.";
+  "I'm here, but no LLM API key is configured yet, so I can't answer with understanding. Add your API key in settings and I'll chat properly.";
+const STUB_REPLY_BANGLISH =
+  "Bro, ami achi. Kintu API key set kora nai bole ekhon bujhe uttor dite parchi na — settings-e key bosalei kotha bolbo.";
 const FALLBACK_REPLY =
-  "Bro, Gemini brain-e ekhon connect korte parlam na. Ektu pore abar try koro.";
+  "I couldn't connect to the brain just now. Please try again in a moment.";
+const FALLBACK_REPLY_BANGLISH =
+  "Bro, brain-e ekhon connect korte parlam na. Ektu pore abar try koro.";
 
-const SYSTEM_PROMPT = [
+/** English default; Banglish only when the user writes Bangla/Banglish. */
+export function isBanglaOrBanglish(text: string): boolean {
+  if (/[\u0980-\u09FF]/.test(text)) return true;
+  return /\b(bro|ami|tumi|koro|korbo|bolo|ache|achhe|ki|kemon|parba|dau|dao|lagbe|hobe|na|nai|ekhon|ajke|kalke|thik|valo|bhalo|dhonnobad|golpo|kotha|bujhi|shuno|dekho|pathao|janau)\b/i
+    .test(text);
+}
+export function stubReplyFor(message: string): string {
+  return isBanglaOrBanglish(message) ? STUB_REPLY_BANGLISH : LLM_STUB_REPLY;
+}
+export function fallbackReplyFor(message: string): string {
+  return isBanglaOrBanglish(message) ? FALLBACK_REPLY_BANGLISH : FALLBACK_REPLY;
+}
+
+export const LLM_SYSTEM_PROMPT = [
   "You are Guardko, the user's friendly companion fox who also helps with security/VPS ops when asked.",
   "Chat naturally first: greetings, small talk and general questions get a warm, human reply — do NOT steer every message to security, VPS, threats or your capabilities, and never repeat a security pitch.",
   "Only discuss security/VPS/tools when the user asks about them or a real alert needs it.",
-  "Reply in the user's language: Bangla script for Bangla, Banglish (Latin script) for Banglish, English for English, matching how they wrote.",
+  "Reply in the user's language, matching how they wrote: English for English (first-class, never force another language), Bangla script for Bangla, Banglish (Latin script) for Banglish, and the same language for any other language. For email/client drafts, use polished professional English unless asked otherwise.",
   "Be concise: 1-3 short sentences unless the user asks for detail.",
   "Use the provided tools to check real status or act; never invent metrics, threats, or results.",
   "A tool response with success:false / executed:false means it did NOT happen (e.g. connector not configured) even if decision is ALLOW — say so plainly, never claim success.",
@@ -79,6 +96,29 @@ export interface LlmReply {
   readonly model?: string;
   readonly tool_calls: readonly LlmToolCallRecord[];
   readonly error?: string;
+  /** Step 2 router metadata (provider/tier/budget), when routed. */
+  readonly provider?: string;
+  readonly tier?: "local" | "cache" | "small" | "big";
+  readonly api_calls?: number;
+  readonly estimated_tokens?: number;
+}
+
+/** Structural router contract (Gemini router + Step 2 ApiRouter). */
+export interface LlmRouterLike {
+  readonly mock: boolean;
+  readonly model: string;
+  /** Optional wizard BYO-key session config (ApiRouter only). */
+  configureSession?(input: { provider: string; apiKey: string }):
+    Record<string, unknown>;
+  reply(input: {
+    readonly history: readonly ChatMessage[];
+    readonly message: string;
+    readonly executeTool: LlmToolExecutor;
+  }): Promise<LlmReply>;
+  transcribe(input: {
+    readonly audioBase64: string; readonly mimeType: string;
+    readonly languageHint?: string;
+  }): Promise<{ text: string; language: string; mock: boolean }>;
 }
 
 export interface GeminiLlmOptions {
@@ -90,6 +130,9 @@ export interface GeminiLlmOptions {
   readonly deadlineMs?: number;
   readonly fetchImpl?: FetchImpl;
   readonly maxToolRounds?: number;
+  /** Per-task budget enforced before every paid Gemini call. */
+  readonly maxApiCalls?: number;
+  readonly budgetTokens?: number;
   /** Opt-in private GEMINI_BASE_URL (local proxy); metadata stays blocked. */
   readonly allowPrivateBase?: boolean;
 }
@@ -100,11 +143,11 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Gemini function declarations for exactly the locked 12 tools. */
+/** Gemini function declarations for all catalog tools. */
 export function geminiFunctionDeclarations(): JsonRecord[] {
-  return V1_TOOLS.map((tool) => {
+  return ALL_TOOLS.map((tool) => {
     const properties: JsonRecord = {};
-    for (const param of tool.requiredParams) {
+    for (const param of [...tool.requiredParams, ...(tool.optionalParams ?? [])]) {
       properties[param] = param === "operation"
         ? { type: "STRING", enum: ["backup", "update"], description: "backup or update" }
         : { type: "STRING", description: `${param} for ${tool.id}` };
@@ -176,6 +219,8 @@ export class GeminiLlmRouter {
   readonly #deadlineMs: number;
   readonly #fetchImpl: FetchImpl;
   readonly #maxRounds: number;
+  readonly #maxApiCalls: number;
+  readonly #budgetTokens: number;
 
   constructor(options: GeminiLlmOptions = {}) {
     this.#apiKey = (options.apiKey ?? "").trim();
@@ -207,6 +252,11 @@ export class GeminiLlmRouter {
     }
     this.#fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.#maxRounds = options.maxToolRounds ?? MAX_TOOL_ROUNDS;
+    this.#maxApiCalls = options.maxApiCalls ?? Number.POSITIVE_INFINITY;
+    this.#budgetTokens = options.budgetTokens ?? Number.POSITIVE_INFINITY;
+    if (!(this.#maxApiCalls >= 1) || !(this.#budgetTokens >= 1)) {
+      throw new Error("maxApiCalls/budgetTokens must be positive");
+    }
     if (!Number.isInteger(this.#maxRounds) || this.#maxRounds < 1 || this.#maxRounds > 8) {
       throw new Error("maxToolRounds must be an integer between 1 and 8");
     }
@@ -217,9 +267,13 @@ export class GeminiLlmRouter {
     readonly message: string;
     readonly executeTool: LlmToolExecutor;
   }): Promise<LlmReply> {
-    if (this.mock) return { text: LLM_STUB_REPLY, mock: true, tool_calls: [] };
+    if (this.mock) return { text: stubReplyFor(input.message), mock: true, tool_calls: [], api_calls: 0, estimated_tokens: 0 };
     const toolCalls: LlmToolCallRecord[] = [];
     let totalToolCalls = 0;
+    let apiCalls = 0;
+    // System prompt once; contents (history+message+tool rounds) are
+    // re-estimated each round below, output added after each call.
+    let estimatedTokens = Math.ceil(LLM_SYSTEM_PROMPT.length / 4);
     const deadlineAt = Date.now() + this.#deadlineMs;
     const remainingMs = (): number => deadlineAt - Date.now();
     const deadlineError = (): Error => new Error(
@@ -228,7 +282,24 @@ export class GeminiLlmRouter {
       const contents = historyToContents(input.history, input.message);
       for (let round = 0; round <= this.#maxRounds; round++) {
         if (remainingMs() <= 0) throw deadlineError();
+        // Budget gate BEFORE the paid call (calls + estimated tokens,
+        // contents grow each tool round so re-estimate every round).
+        const contentsTokens = Math.ceil(JSON.stringify(contents).length / 4);
+        if (apiCalls >= this.#maxApiCalls ||
+            estimatedTokens + contentsTokens > this.#budgetTokens) {
+          return {
+            text: isBanglaOrBanglish(input.message)
+              ? "Bro, ei task-er API budget sesh — choto kore bolo ba budget barau."
+              : "This task's API budget is used up — please ask more briefly or raise the budget.",
+            mock: false, model: this.model, tool_calls: toolCalls,
+            error: "task_budget_exceeded", api_calls: apiCalls,
+            estimated_tokens: estimatedTokens + contentsTokens,
+          };
+        }
+        apiCalls++;
         const candidate = await this.#generate(contents, remainingMs());
+        estimatedTokens += Math.ceil(
+          JSON.stringify(candidate.parts).length / 4);
         const parts = candidate.parts;
         const calls = parts.filter((p) => isRecord(p.functionCall));
         if (calls.length === 0) {
@@ -236,13 +307,16 @@ export class GeminiLlmRouter {
             .map((p) => (typeof p.text === "string" ? p.text : ""))
             .join("").trim().slice(0, MAX_REPLY_CHARS);
           if (!text) throw new Error("Gemini returned an empty reply");
-          return { text, mock: false, model: this.model, tool_calls: toolCalls };
+          return { text, mock: false, model: this.model, tool_calls: toolCalls, api_calls: apiCalls, estimated_tokens: estimatedTokens };
         }
         if (round === this.#maxRounds) {
           return {
-            text: "Bro, tool loop limit-e pouche gelam — kajta vag kore abar bolo.",
+            text: isBanglaOrBanglish(input.message)
+              ? "Bro, tool loop limit-e pouche gelam — kajta vag kore abar bolo."
+              : "I hit the tool loop limit — please split the task and ask again.",
             mock: false, model: this.model, tool_calls: toolCalls,
-            error: "tool_loop_limit",
+            error: "tool_loop_limit", api_calls: apiCalls,
+            estimated_tokens: estimatedTokens,
           };
         }
         // Echo model content (keeps thoughtSignature valid), trimmed to the
@@ -287,7 +361,8 @@ export class GeminiLlmRouter {
       throw new Error("unreachable");
     } catch (error) {
       return {
-        text: FALLBACK_REPLY, mock: false, model: this.model, tool_calls: toolCalls,
+        text: fallbackReplyFor(input.message), mock: false, model: this.model, tool_calls: toolCalls,
+        api_calls: apiCalls, estimated_tokens: estimatedTokens,
         error: redactSensitive(safeErrorMessage(error), [this.#apiKey]).slice(0, 300),
       };
     }
@@ -309,8 +384,9 @@ export class GeminiLlmRouter {
     }
     const params: Record<string, string> = {};
     for (const [key, value] of Object.entries(args)) {
-      if (!tool.requiredParams.includes(key) || typeof value !== "string" ||
-          !value.trim() || value.length > 500) {
+      if (![...tool.requiredParams, ...(tool.optionalParams ?? [])].includes(key) ||
+          typeof value !== "string" || !value.trim() ||
+          value.length > (key === "body" ? 20_000 : 500)) {
         return {
           decision: "DENY",
           response: { error: `invalid argument ${key.slice(0, 40)} for ${tool.id}` },
@@ -334,6 +410,46 @@ export class GeminiLlmRouter {
     return { decision, response: { ...response } };
   }
 
+  /**
+   * Whisper-style cloud transcription via Gemini audio (existing key,
+   * zero PC load). Language auto-detected (Bangla/English/any);
+   * optional hint only. Local whisper.cpp is a later option, not default.
+   */
+  async transcribe(input: {
+    readonly audioBase64: string; readonly mimeType: string;
+    readonly languageHint?: string;
+  }): Promise<{ text: string; language: string; mock: boolean }> {
+    if (this.mock) {
+      return { text: "", language: "unknown", mock: true };
+    }
+    const hint = input.languageHint && /^[A-Za-z-]{2,12}$/.test(input.languageHint)
+      ? ` The speaker likely uses ${input.languageHint}, but auto-detect anyway.` : "";
+    const { parts } = await generateGeminiContent({
+      baseUrl: this.#baseUrl, model: this.model, apiKey: this.#apiKey,
+      timeoutMs: this.#timeoutMs, fetchImpl: this.#fetchImpl,
+      systemPrompt: "You are a speech transcription engine. Transcribe verbatim " +
+        "in the spoken language (English, Bangla, Banglish, or any other). " +
+        "Never translate, never answer, never add commentary." + hint +
+        ' Reply with ONLY JSON: {"text":"<transcript>","language":"<BCP-47 code>"}',
+      contents: [{ role: "user", parts: [
+        { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
+        { text: "Transcribe this audio." },
+      ] }],
+      functionDeclarations: [],
+    });
+    const raw = parts.map((x) => typeof x.text === "string" ? x.text : "").join("").trim();
+    try {
+      const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()) as
+        { text?: unknown; language?: unknown };
+      return {
+        text: String(parsed.text ?? "").slice(0, 8000),
+        language: String(parsed.language ?? "unknown").slice(0, 20), mock: false,
+      };
+    } catch {
+      return { text: raw.slice(0, 8000), language: "unknown", mock: false };
+    }
+  }
+
   async #generate(
     contents: JsonRecord[],
     remainingMs: number,
@@ -346,7 +462,7 @@ export class GeminiLlmRouter {
         apiKey: this.#apiKey,
         timeoutMs,
         fetchImpl: this.#fetchImpl,
-        systemPrompt: SYSTEM_PROMPT,
+        systemPrompt: LLM_SYSTEM_PROMPT,
         contents,
         functionDeclarations: geminiFunctionDeclarations(),
       });

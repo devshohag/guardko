@@ -4,12 +4,12 @@
  * product connectors. Every tool execution goes through
  * KellaGate.execute(); the connector registry runs only on gate ALLOW.
  */
-import { V1_TOOLS } from "@guardko/contracts";
+import { ALL_TOOLS } from "@guardko/contracts";
 
 export const BRAIN_GATEWAY = Object.freeze({
   phase: "1.8",
   status: "brain-gateway-api",
-  toolCount: V1_TOOLS.length,
+  toolCount: ALL_TOOLS.length,
 });
 
 export { KellaGate, type ApprovalRequestResult, type GateResult, type ToolExecutor } from "./kellaGate.js";
@@ -139,12 +139,36 @@ export {
   type ChatRateLimiterOptions,
 } from "./chatHttp.js";
 export {
+  ApiRouter,
+  DEFAULT_CACHE_TTL_MS,
+  DEFAULT_TASK_BUDGET_TOKENS,
+  DEFAULT_TASK_MAX_API_CALLS,
+  estimateTokens,
+  llmRouterFromEnv,
+  llmSettingsFromEnv,
+  llmSettingsSummary,
+  type LlmSettings,
+} from "./apiRouter.js";
+export {
+  HttpLlmAdapter,
+  LLM_PROVIDERS,
+  PROVIDER_DEFAULTS,
+  decodeToolName,
+  encodeToolName,
+  type AdapterRequest,
+  type AdapterToolCall,
+  type AdapterTurn,
+  type LlmAdapter,
+  type LlmProviderId,
+} from "./llmAdapters.js";
+export {
   DEFAULT_GEMINI_BASE_URL,
   DEFAULT_GEMINI_DEADLINE_MS,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiLlmRouter,
   LLM_STUB_REPLY,
+  LLM_SYSTEM_PROMPT,
   MAX_FUNCTION_RESPONSES_PER_ROUND,
   MAX_TOOL_CALLS_PER_ROUND,
   MAX_TOOL_CALLS_TOTAL,
@@ -154,6 +178,7 @@ export {
   historyToContents,
   type GeminiLlmOptions,
   type LlmReply,
+  type LlmRouterLike,
   type LlmToolCallRecord,
   type LlmToolExecutor,
 } from "./llmGemini.js";

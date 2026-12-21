@@ -58,9 +58,11 @@ export async function generateGeminiContent(
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: input.systemPrompt }] },
         contents: input.contents,
-        tools: [{ functionDeclarations: input.functionDeclarations }],
-        toolConfig: { functionCallingConfig: { mode: "AUTO" } },
-        generationConfig: { temperature: 0.3, maxOutputTokens: 512 },
+        ...(input.functionDeclarations.length
+          ? { tools: [{ functionDeclarations: input.functionDeclarations }],
+              toolConfig: { functionCallingConfig: { mode: "AUTO" } } }
+          : {}),
+        generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
       }),
     }))();
     fetchPromise.catch(() => undefined); // late-rejection guard, see above

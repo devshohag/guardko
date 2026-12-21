@@ -2,7 +2,7 @@
 
 **Status:** LOCKED (Single Source of Truth for Builder & Reviewer)
 **Brand:** Guardko (`guardko.com` / `github.com/guardko`)
-**Positioning (80/20):** 80% Security, Linux VPS & Meghly Product Ops · 20% General PC/Voice Assistant (plugin-ready for future 3rd-party connectors)
+**Positioning:** Security, Linux VPS & Meghly Product Ops **plus basic personal assistant** (owner scope expansion 2026-12-21: mailbox, job search + note, send mail on behalf, reply check, daily report). The original 80/20 V1 positioning is superseded for these basics; everything still passes the Kella Policy Gate.
 
 ---
 
@@ -58,5 +58,16 @@ Every action passes through `Kella Policy Gate` before execution:
 > critical) with a capped persisted history ring. This adds no tools
 > and no detection logic; the 12-tool lock stands.
 
-## 7. Deferred to V2 (DO NOT BUILD IN V1)
-Email Campaign, Business Email, WhatsApp Marketing, Voice Agent connectors, Learn-Once Zero-Cost Replay compiler, Native Android/iOS apps, 3rd-party MCP marketplace.
+## 7. Phase 2 — Personal Assistant Basics (owner-approved 2026-12-21)
+Added on top of the locked 12 V1 tools (23 total):
+- **Mail (IMAP/SMTP, app password in `.env` only):** `mail.search` (SILENT), `mail.read` (SILENT), `mail.send` (CONFIRMED — human tap required, never auto-send), `mail.reply_check` (SILENT). Unconfigured = labelled mock (dev) or `CONNECTOR_NOT_CONFIGURED` fail-closed when `GUARDKO_MOCK_CONNECTORS=0`. Credentials never logged/audited (audit stores params hash only).
+- **Jobs:** `jobs.search` (SILENT) over public job APIs (Remotive/Arbeitnow) with owner keywords (`GUARDKO_JOB_KEYWORDS`/`GUARDKO_JOB_LOCATION`), writes a dated note (`GUARDKO_NOTE_DIR`, default `./data/notes`). **LinkedIn honesty:** no public API exists and scraping/login automation violates LinkedIn terms — Guardko never logs into or scrapes LinkedIn; the note includes a LinkedIn search URL for the owner to open himself.
+- **Daily report:** `assistant.daily_report` (SILENT) = mail replies + relevant jobs + security (Kella threats) summary.
+- **Voice (universal shell):** Whisper-style cloud transcription primary — desktop records, Brain `POST /v1/transcribe` sends audio to Gemini (existing `GEMINI_API_KEY`, zero PC load), language auto-detected (English first-class, Bangla/Banglish/others). Web Speech is fallback only. Local whisper.cpp is an optional later addition, never the default. UI/chat/mail flows are English-first with reply-in-user's-language.
+- **Job aggregate + CV + apply:** `jobs.search` aggregates public remote APIs (Remotive/Arbeitnow/RemoteOK/Himalayas) + LinkedIn/Google Jobs search URLs. CV upload `POST /v1/cv` (pdf/docx/txt/md, ≤5MB) parses skills into a profile (`cv.profile`); preset profile `GET/PUT /v1/profile` + `profile.get` (name/email/phone/skills/links — **credentials are never accepted or stored**). `jobs.apply` (CONFIRMED, per job) drafts + sends email with CV attached and records it; `jobs.applications` + reply check track replies. `jobs.apply_assist` (CONFIRMED, per apply) prepares a ready-to-submit pack (fields + cover letter + CV filename + open link) for LinkedIn/BDJobs-like sites.
+- **Apply honesty / ToS risk:** LinkedIn/BDJobs have no public apply API. Automated login, scraping, CAPTCHA bypass, or auto-submit can violate site terms and get the owner's account restricted/banned — Guardko never does these. The owner confirms each application, logs in himself, pastes the pack, attaches CV, and submits. No auto-apply without approval, ever.
+- **Daily digest:** optional once-per-day report brief (`GUARDKO_DAILY_DIGEST=1`, `GUARDKO_DIGEST_TIME=HH:MM`, persisted last-run date).
+- Owner credentials needed for live mail: `GUARDKO_MAIL_ADDRESS` + `GUARDKO_MAIL_APP_PASSWORD` (Gmail: 2-Step Verification → App passwords; IMAP enabled). Job search needs no credentials.
+
+## 8. Still deferred
+Email Campaign, Business Email, WhatsApp Marketing, Voice Agent connectors, Learn-Once Zero-Cost Replay compiler, Native Android/iOS apps, 3rd-party MCP marketplace, PC browser control, LinkedIn login/scraping (never).

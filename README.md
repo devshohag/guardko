@@ -82,6 +82,29 @@ restart does not re-brief unchanged status. Critical findings also
 go through the existing offline escalation. No new tools: the locked
 12-tool catalog is unchanged.
 
+## Personal assistant + voice (Phase 2)
+Mail (`mail.search/read/reply_check` SILENT, `mail.send` CONFIRMED via
+IMAP/SMTP app password), public job search + dated note (LinkedIn
+search URL only — no login/scraping), `assistant.daily_report`.
+Voice: cloud transcription primary (`POST /v1/transcribe`, Gemini
+audio, auto language — English/Bangla/any), Web Speech fallback.
+Note: transcription is Gemini-only for now — with a non-Gemini chat
+provider (Claude/OpenAI/Groq/DeepSeek) `/v1/transcribe` returns a
+labelled mock and the desktop falls back to Web Speech; chat tools
+(mail/jobs/etc.) still work on every provider.
+See `.env.example` Phase 2 section.
+
+## PC / browser modes (Step 4)
+
+Settings → PC/browser mode: **Isolated browser** (default, dedicated
+window, no main-browser profile) or **Full PC control** (explicit
+opt-in, click/type in any app). Every `pc.action` needs human Confirm;
+password/payment fields and Guardko's own Confirm card are blocked;
+touching the mouse pauses, Ctrl+Alt+Esc stops. Patterns adapted from
+[Mikuda](https://github.com/ferdousmikdad/Mikuda) (MIT); no code copied.
+Honest limit: isolated read returns title/URL only, actions are
+dispatched (verify visually); full-PC read returns foreground title only.
+
 ## Run the Brain
 
 ```sh
@@ -111,3 +134,5 @@ npm run smoke
 
 Node.js 20+ required. Copy `.env.example` to `.env` locally; never
 commit real secrets. `GET /health` reports `phase: "1.8"`.
+
+Step 6: first-run 1-click wizard (language, mode, BYO provider key test, optional mail/CV, optional Kella key). No .env for users, low-PC/no-GPU. Secrets: Windows Credential Manager plan, session-only fallback — never plain text.

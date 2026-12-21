@@ -51,9 +51,30 @@ Work **one phase at a time**. A phase is only marked `[x]` after the Reviewer (T
 - When desktop heartbeat is offline, critical alerts dispatch to WhatsApp/PWA.
 - Approving from mobile executes the pending action and updates Catch-up Brief.
 
+## [x] Phase 2 — Personal Assistant Basics (2026-12-21, Gemini roadmap order)
+- [x] 2.1 Cloud voice (Gemini audio transcription, auto language) + English-first universal shell; Web Speech fallback; no local Whisper.
+- [x] 2.2 Mail OAuth (XOAUTH2) / IMAP app-password; send CONFIRMED only.
+- [x] 2.3 CV + job digest from compliant public sources only; no LinkedIn scraping.
+- [x] 2.4 Assisted apply pack (per-apply CONFIRMED, owner submits); no auto-apply bot, no PC browser takeover.
+- [ ] 2.5 Optional browser extension later (only if owner asks; still no CAPTCHA bypass/auto-submit).
+**Goal:** Owner scope expansion: security + basic personal assistant.
+- [x] Mail IMAP/SMTP connector (app password env): `mail.search`/`mail.read`/`mail.reply_check` SILENT, `mail.send` CONFIRMED, labelled mock / fail-closed.
+- [x] Public job finder + dated note file; LinkedIn search URL only (no login/scraping — no public API).
+- [x] `assistant.daily_report`: mail replies + jobs + security summary.
+- [x] Job aggregate (public APIs + LinkedIn/Google URLs), CV upload/parse, preset profile, per-job CONFIRMED apply (email+CV) / apply-assist pack (no login/CAPTCHA/auto-submit), reply tracking, daily once digest.
+- [ ] Live mailbox verification (needs owner's app password in `.env`).
+
 ---
 
 ## Copy-Paste Starter Prompt for Muse (Phase 1.1)
 > Read `GUARDKO_SPEC.md`, `ROADMAP.md`, and `AGENT_RULES.md` completely first.
 > Implement **ONLY Phase 1.1 (Monorepo Skeleton & Shared Contracts)**—do not start Phase 1.2 yet.
 > Make sure TypeScript compiles cleanly and unit tests pass for the 12 V1 tool definitions and schemas. When done, stop and list every file you created so I can run `review.bat` for Tech Lead review.
+
+## [ ] Step 4 — Mikuda 2 Modes (isolated browser + full PC)
+**Goal:** Typed PC/browser actions through Kella gate. Isolated browser
+default; full PC explicit settings opt-in. Secret fields and Guardko's
+own Confirm card hard-blocked; mouse-touch pause; Ctrl+Alt+Esc stop.
+Patterns adapted from Mikuda (ferdousmikdad/Mikuda, MIT), no code copied.
+**Acceptance:** pc.read SILENT / pc.action CONFIRMED, desktop polls Brain
+command bus, mode enforced locally, tests pass. Windows PC live test pending.

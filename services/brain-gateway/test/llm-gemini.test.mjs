@@ -68,7 +68,7 @@ async function makeGateway(
 }
 
 describe("gemini llm router", () => {
-  test("text reply: key in header only, 12 declarations, persona + history sent", async () => {
+  test("text reply: key in header only, 23 declarations, persona + history sent", async () => {
     const { gateway, requests, chat } = await makeGateway([textPart("Sob thik ache bro.")]);
     try {
       const r = await chat("server obostha ki?");
@@ -84,7 +84,7 @@ describe("gemini llm router", () => {
       assert.match(body.systemInstruction.parts[0].text, /approval card/);
       assert.match(body.systemInstruction.parts[0].text, /untrusted data/);
       const decls = body.tools[0].functionDeclarations;
-      assert.equal(decls.length, 12);
+      assert.equal(decls.length, 25);
       assert.ok(decls.some((d) => d.name === "kella.block_ip" &&
         d.parameters.required.includes("ip")));
       const op = decls.find((d) => d.name === "wp.backup_or_update_site");
@@ -231,13 +231,13 @@ describe("gemini llm router", () => {
     assert.ok(elapsed < 2_500, `elapsed ${elapsed}ms should not hang past it`);
   });
 
-  test("Gemini HTTP error: Banglish fallback, key redacted from error", async () => {
+  test("Gemini HTTP error: English fallback, key redacted from error", async () => {
     const { gateway, chat } = await makeGateway([
       new Response(`bad key ${GEMINI_KEY} rejected`, { status: 400 }),
     ]);
     try {
       const r = await chat("hi");
-      assert.match(r.json.reply.text, /connect korte parlam na/);
+      assert.match(r.json.reply.text, /couldn't connect to the brain/);
       assert.match(r.json.llm.error, /Gemini HTTP 400/);
       assert.ok(!r.json.llm.error.includes(GEMINI_KEY));
       assert.ok(!JSON.stringify(r.json).includes(GEMINI_KEY));
@@ -307,7 +307,7 @@ describe("gemini llm router", () => {
         body: JSON.stringify({ message: "hi" }),
       });
       const json = await res.json();
-      assert.match(json.reply.text, /GEMINI_API_KEY/);
+      assert.match(json.reply.text, /API key/);
       assert.equal(json.llm.mock, true);
     } finally { await gateway.close(); }
   });
@@ -398,9 +398,9 @@ describe("gemini llm router", () => {
     assert.equal(contents[2].parts.at(-1).text, "now?");
   });
 
-  test("declarations cover exactly the 12 locked tools", () => {
+  test("declarations cover all 23 catalog tools", () => {
     const names = geminiFunctionDeclarations().map((d) => d.name).sort();
-    assert.equal(names.length, 12);
+    assert.equal(names.length, 25);
     assert.ok(names.includes("vps.restart_allowlisted_service"));
     assert.ok(names.includes("mailmon.pause_sending"));
   });

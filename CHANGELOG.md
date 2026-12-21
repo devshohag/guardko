@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Step 4 PC/browser modes: isolated browser (default) + full-PC opt-in,
+  typed actions via Kella gate (pc.read SILENT, pc.action CONFIRMED),
+  secret-field/own-Confirm blocks, mouse-touch pause, instant stop,
+  settings switch. Patterns adapted from Mikuda (MIT); no code copied.
+  25 tools total. Windows live verification pending.
+- Step 3 minors: emergency stop discards recording, mail private-host
+  block, job-finder streaming response cap.
+- Phase 2 personal assistant: mail IMAP/SMTP tools (send CONFIRMED), public job search + note (LinkedIn URL only, no scraping), daily report. 23 tools total.
+
+### Added (Step 2 — minimal-cost API router, BYO key)
+
+- 4-tier router (local command → cache → small model → big model),
+  3 adapters (Gemini / Claude / OpenAI-compatible for OpenAI, Groq,
+  DeepSeek), provider settings via env, per-task token/call budget,
+  dotted tool-name mapping, key redaction. Cloud only, no local model.
 
 ### Added (Batch D — proactive, corrected scope)
 
@@ -101,3 +116,5 @@ Phases 1.1–1.8 complete and merged:
   Brain↔VPS command polling, optional Supabase persistence,
   production fail-closed connector mode, smoke test, and the Brain
   CORS allowlist for Tauri webview origins (1.8).
+
+- Step 6 wizard: language/mode/provider BYO key/mail+CV/Kella, secret session-only fallback.
