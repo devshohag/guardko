@@ -780,3 +780,27 @@ test("bangla voice loop: wake segment, live transcript, bn-first", () => {
   const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
   assert.match(html, /id="live-bar"/);
 });
+
+import { isNearBottom } from "../src/logic/chatStore.mjs";
+import { clampDrawerSize } from "../src/logic/drag.mjs";
+test("design: last chat sticks bottom, mock one line, bottom resize grip", () => {
+  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);
+  assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 }), false);
+  assert.deepEqual(clampDrawerSize(380, 560), { width: 380, height: 560 });
+  assert.deepEqual(clampDrawerSize(100, 5000), { width: 320, height: 920 });
+  assert.deepEqual(clampDrawerSize(NaN, NaN), { width: 380, height: 560 });
+  const banner = mockBanner({ connected: true, connectors: normalizeConnectors({ kella: "mock", wp: "mock", mailmon: "mock", vps: "mock" }) });
+  assert.ok(banner.length <= 48 && !banner.includes("\n"));
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(css, /#app\.drawer #fox-btn\{display:none\}/);
+  assert.match(css, /#mock-banner\{[^}]*white-space:nowrap/);
+  assert.match(css, /#resize-handle\{[^}]*cursor:nwse-resize/);
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="resize-handle"/);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /scrollChatBottom/); assert.match(main, /isNearBottom/);
+  assert.match(main, /resize_drawer/); assert.match(main, /persist: true/);
+  const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /fn resize_drawer/); assert.match(rust, /clamp_drawer_size/);
+  assert.match(rust, /drawer_width/);
+});
