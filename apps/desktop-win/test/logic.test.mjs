@@ -183,7 +183,7 @@ test("brain client: invalid settings throws before sending anything", async () =
     (e) => e.code === "SETTINGS_INVALID");
   await assert.rejects(() => client.fetchStream(), (e) => e.code === "SETTINGS_INVALID");
   assert.equal(calls, 0);
-  assert.throws(() => assertSettingsValid(false), /invalid/);
+  assert.throws(() => assertSettingsValid(false), /not connected yet/);
   assert.doesNotThrow(() => assertSettingsValid(true));
 });
 
@@ -307,7 +307,7 @@ test("phase 1.8 task3: idle base static + blink/ear frames, low-power/reduced-mo
   checkB64("../src-tauri/icons/icon.ico", "ico");
 });
 
-import { normalizeConnectors, protectionStatus } from "../src/logic/stateMachine.mjs";
+import { normalizeConnectors, protectionStatus, mockBanner } from "../src/logic/stateMachine.mjs";
 import { dismissPending } from "../src/logic/dismissPending.mjs";
 
 const LIVE = { kella: "live", wp: "live", mailmon: "live", vps: "polling" };
@@ -332,6 +332,9 @@ test("honesty: mock and not_configured status text with per-connector detail", (
     connectors: normalizeConnectors({ kella: "mock", wp: "live", mailmon: "mock", vps: "mock" }),
   });
   assert.equal(mock.level, "mock");
+  assert.match(mockBanner({ connected: true, connectors: normalizeConnectors({ kella: "mock", wp: "live", mailmon: "mock", vps: "mock" }) }), /MOCK \/ DEMO/);
+  assert.equal(mockBanner({ connected: true, connectors: normalizeConnectors({ kella: "live", wp: "live", mailmon: "live", vps: "polling" }) }), null);
+  assert.equal(mockBanner({ connected: false, connectors: null }), null);
   assert.equal(mock.line1, "Connected (mock data)");
   assert.match(mock.line2, /kella mock/);
   assert.match(mock.line2, /wp live/);
@@ -580,10 +583,10 @@ test("Step4 pc modes: isolated default, full opt-in, secret/confirm block, mouse
 
 test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   const w = await import("../src/logic/wizard.mjs");
-  assert.deepEqual(w.WIZARD_STEPS, ["language","mode","provider","mail_cv","kella","done"]);
+  assert.deepEqual(w.WIZARD_STEPS, ["brain","language","mode","provider","mail_cv","kella","done"]);
   assert.equal(w.needsWizard({}), true);
   assert.equal(w.needsWizard({ wizardDone: true }), false);
-  assert.equal(w.needsWizard({ brainToken: "x".repeat(20) }), false);
+  assert.equal(w.needsWizard({ brainToken: "x".repeat(20) }), true); // auto token must not skip setup
   assert.equal(w.validateApiKey("gemini", "AIza" + "x".repeat(20)).ok, true);
   assert.equal(w.validateApiKey("gemini", "sk-" + "x".repeat(20)).ok, false);
   assert.equal(w.validateApiKey("claude", "sk-ant-" + "x".repeat(20)).ok, true);
@@ -600,8 +603,19 @@ test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   assert.ok(!JSON.stringify(saved).includes("SECRET"));
   const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
   assert.match(html, /id="wizard"/); assert.match(html, /wiz-test-key/); assert.match(html, /wiz-kella/);
+  // No brain token in user UI: automatic local connection only.
+  assert.ok(!html.includes("brain-token")); assert.ok(!/Brain token/.test(html));
+  assert.match(html, /no token to paste/); assert.match(html, /id="mock-banner"/);
+  assert.match(html, /id="wiz-check-brain"/);
+  assert.equal(w.classifyBrainVerify({ healthOk: true, authOk: true }).ok, true);
+  assert.equal(w.classifyBrainVerify({ healthOk: false, authOk: false }).ok, false);
+  assert.match(w.classifyBrainVerify({ healthOk: false }).note, /not running/);
+  assert.match(w.classifyBrainVerify({ healthOk: true, authOk: false }).note, /did not accept/);
   assert.match(html, /id="settings-model"/); assert.match(html, /id="settings-custom-model"/); assert.match(html, /id="wiz-model"/);
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.ok(!main.includes("brain-token"));
+  assert.match(main, /checkWizardBrain/); assert.match(main, /\/v1\/character\/state/);
+  assert.match(main, /mockBanner/);
   assert.match(main, /needsWizard/); assert.ok(!/localStorage\.setItem\([^)]*apiKey/.test(main));
   // Gemini Step6: key wired to Brain session config, Kella honest, CV chunked 5MB.
   assert.match(main, /\/v1\/config\/session/); assert.match(main, /applyWizardKey/);
