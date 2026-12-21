@@ -290,7 +290,7 @@ export class ConnectorRegistry {
       wp: mode("wp"),
       mailmon: mode("mailmon"),
       vps: this.#mockAll ? "mock" : this.#vpsQueue ? "polling" : "not_connected",
-      pc: this.#mockAll ? "mock" : this.#pc.desktopSeenRecently ? "live" : "not_connected",
+      pc: this.#pc.desktopSeenRecently ? "live" : "not_connected", // local desktop is real even when product connectors mock
       ...this.#assistant.describe(),
     };
   }
@@ -372,8 +372,8 @@ export class ConnectorRegistry {
   async #executePc(action: ActionContract): Promise<ConnectorResult> {
     const invalid = validatePcParams(action.tool_id, action.params as Record<string, unknown>);
     if (invalid) return this.#error(action, "pc", false, "pc_action_blocked", invalid, null, false);
-    if (this.#mockAll) return { ok: true, tool_id: action.tool_id, source: "pc", mock: true,
-      data: { mock: true, action: action.params.action ?? "read", mode: action.params.mode ?? "isolated" } };
+    // PC is the user's local desktop: product-connector mock mode must
+    // never fake it (Mouse: Full PC Downloads said "mock mode").
     if (!this.#pc.desktopSeenRecently) {
       return this.#error(action, "pc", false, "desktop_not_connected",
         "Guardko desktop is not polling; open the desktop app (isolated browser is default, full PC needs opt-in in settings)", null, true);

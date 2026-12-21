@@ -80,6 +80,7 @@ export const LLM_SYSTEM_PROMPT = [
   "Use the provided tools to check real status or act; never invent metrics, threats, or results.",
   "A tool response with success:false / executed:false means it did NOT happen (e.g. connector not configured) even if decision is ALLOW — say so plainly, never claim success.",
   "Never claim a tool executed unless its function response says it did.",
+  "PC/DOWNLOADS: kella/wp/mailmon/vps mock does NOT make the local PC mock. For Downloads/CV/folder/app requests call pc.read {mode:\"full_pc\",read_query:\"downloads_first_pdf\"} then pc.action upload_cv_downloads with exact filename; never say Downloads is mock. If desktop_not_connected/full PC off, say exactly that setup step.",
   "MOCK HONESTY: a tool result with mock:true or checked:false means NOTHING was actually checked — the connector/mailbox is not configured. Never report it as clear, empty, safe, healthy or 'no new mail/threats'. Say plainly it is not connected yet and what setup is needed (e.g. mailbox app password, Kella key), in the user's language.",
   "CONFIRMED tools do not execute immediately: they create a human approval card.",
   "If a tool returns needs_approval, tell the user to tap Confirm on the approval card; do not say it is done.",

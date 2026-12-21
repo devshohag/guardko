@@ -33,14 +33,23 @@ export function coord(v: unknown): number | null {
   return null;
 }
 /** Normalize coord params to numbers for the desktop (Rust f64). */
-export function normalizePcParams(p: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...p };
+const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads"]);
+export function effectivePcMode(toolId: string, p: Record<string, unknown>): string {
+  if (p.mode !== undefined) return String(p.mode);
+  const action = toolId === "pc.read" ? "read" : String(p.action ?? "");
+  // LLM often omits mode for Downloads/git/open-app; infer full_pc.
+  // Desktop still enforces the user's opt-in locally, so no upgrade.
+  return (FULL_PC_ONLY.has(action) || action.startsWith("git_") || p.read_query)
+    ? "full_pc" : "isolated";
+}
+export function normalizePcParams(p: Record<string, unknown>, toolId = ""): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...p, mode: effectivePcMode(toolId, p) };
   for (const k of ["x", "y", "delta_y"]) if (out[k] !== undefined) out[k] = coord(out[k]);
   return out;
 }
 /** Validate typed pc params. Returns error string or null. */
 export function validatePcParams(toolId: string, p: Record<string, unknown>): string | null {
-  const mode = p.mode ?? "isolated";
+  const mode = effectivePcMode(toolId, p);
   if (!PC_MODES.includes(mode as PcMode)) return "mode must be isolated or full_pc";
   const action = toolId === "pc.read" ? "read" : p.action;
   if (!PC_ACTIONS.includes(action as PcAction)) return `action must be one of ${PC_ACTIONS.join("/")}`;
@@ -139,7 +148,7 @@ export class PcCommandBus {
     if (this.#entries.size >= 20) return { kind: "queue_full" };
     const now = this.#now();
     const command: PcCommand = { command_id: randomUUID(), tool_id: toolId,
-      params: { mode: "isolated", ...normalizePcParams(params) },
+      params: normalizePcParams(params, toolId),
       queued_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString() };
     const entry: Entry = { command, expires: now + 60_000, claimed: false, done: false, waiters: [] };
     this.#entries.set(command.command_id, entry);
