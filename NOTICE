@@ -1,0 +1,6 @@
+Guardko mic capture follows the pattern of Mikuda
+(https://github.com/ferdousmikdad/Mikuda), MIT License:
+16 kHz mono, 20 ms pieces, room-noise speech splitter constants
+and behaviour adapted in apps/desktop-win/src/logic/micCapture.mjs.
+Mikuda is Copyright (c) its authors; the MIT permission notice
+applies to the adapted pattern. Guardko's own code is MIT (LICENSE).
