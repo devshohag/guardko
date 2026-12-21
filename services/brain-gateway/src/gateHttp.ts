@@ -51,6 +51,13 @@ export function createExecuteViaGate(deps: GateHttpDeps): ExecuteViaGate {
         },
       };
     }
+    if (result.tool_id === "pc.action" && result.decision === "ALLOW") {
+      const a = action as ActionContract;
+      const summary = `${a.tool_id} ${Object.entries(a.params)
+        .map(([k, v]) => `${k}=${String(v)}`).join(" ")}`;
+      deps.state.recordActionOutcome(summary, result.success,
+        result.success ? "" : String(result.execution_error ?? result.reason));
+    }
     deps.publishCharacter();
     return { status: result.decision === "ALLOW" ? 200 : 403, body: { ...result } };
   };
