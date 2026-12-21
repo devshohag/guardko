@@ -90,3 +90,20 @@ test("E2E gate: pc.action approval -> bus -> desktop result", async () => {
   const done = await execP;
   assert.equal(done.decision, "ALLOW"); assert.equal(done.success, true);
 });
+test("git tool: typed allowlist, folder validate, Confirm gate", async () => {
+  assert.equal(validatePcParams("pc.action", { action: "git_init", mode: "full_pc", folder: "D:\\my-project" }), null);
+  assert.match(validatePcParams("pc.action", { action: "git_init", mode: "isolated", folder: "D:\\x" }), /full_pc/);
+  assert.match(validatePcParams("pc.action", { action: "git_push", mode: "full_pc", folder: "C:\\Windows\\System32" }), /folder/);
+  assert.match(validatePcParams("pc.action", { action: "git_push", mode: "full_pc", folder: "D:\\x\\..\\y" }), /folder/);
+  assert.match(validatePcParams("pc.action", { action: "git_commit", mode: "full_pc", folder: "D:\\x" }), /commit_message/);
+  assert.equal(validatePcParams("pc.action", { action: "git_commit", mode: "full_pc", folder: "D:\\x", commit_message: "feat: first" }), null);
+  assert.match(validatePcParams("pc.action", { action: "git_push", mode: "full_pc", folder: "D:\\x", remote_url: "https://user:tok@github.com/a/b.git" }), /remote_url/);
+  assert.equal(validatePcParams("pc.action", { action: "git_push", mode: "full_pc", folder: "D:\\x", remote_url: "https://github.com/devshohag/x.git", branch: "main" }), null);
+  assert.equal(validatePcParams("pc.read", { mode: "full_pc", read_query: "git_status", folder: "D:\\x" }), null);
+  assert.equal(sanitizeParams({ action: "git_push", mode: "full_pc", folder: "D:\\my-project", branch: "main", remote_url: "https://github.com/a/b.git", commit_message: "feat: x" }).ok, true);
+  assert.equal(sanitizeParams({ folder: "D:\\x; rm -rf" }).ok, false);
+  const gate = new KellaGate({ secret: "test-approval-secret-0123456789abcdef" });
+  const r = await gate.execute({ tool_id: "pc.action", risk_tier: "CONFIRMED",
+    params: { action: "git_push", mode: "full_pc", folder: "D:\\x" } }, async () => ({ ok: true }));
+  assert.notEqual(r.decision, "ALLOW");
+});
