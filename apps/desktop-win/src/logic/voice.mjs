@@ -6,7 +6,12 @@ export const VOICE_LANGS = ["auto", "en-US", "en-GB", "bn-BD", "hi-IN", "ur-PK",
  *  English is first-class, Bangla/others equally supported. */
 export const DEFAULT_VOICE_LANG = "auto";
 export function normalizeVoiceLang(v) {
-  return VOICE_LANGS.includes(v) ? v : DEFAULT_VOICE_LANG;
+  // Stored/OS values arrive as "bn_BD"/"BN-bd": SpeechRecognition
+  // and Brain transcription need BCP-47 "bn-BD", else they error
+  // or silently fall back to en-US and mangle Bangla.
+  const raw = String(v ?? "").trim().replace(/_/g, "-");
+  const hit = VOICE_LANGS.find((l) => l.toLowerCase() === raw.toLowerCase());
+  return hit ?? DEFAULT_VOICE_LANG;
 }
 /** Web Speech fallback language: explicit setting wins; auto uses the
  *  OS/browser language (international users), else en-US. Cloud
@@ -55,6 +60,7 @@ export class VoiceSession {
     this.finals = new Map(); // result index -> text
     this.submitted = new Set(); // result indices already submitted
     this.interim = "";
+    this.lastFinalText = ""; this.lastFinalAt = 0;
   }
   /**
    * results: array-like of {isFinal, transcript} (full list from the
@@ -70,9 +76,16 @@ export class VoiceSession {
       const text = String(r?.transcript ?? "");
       if (r?.isFinal) {
         if (!this.finals.has(i)) this.finals.set(i, text);
-        if (!this.submitted.has(i) && this.finals.get(i).trim()) {
+        const finalText = this.finals.get(i).trim();
+        // Session restart resets result indices, so the same final
+        // can re-arrive at index 0: drop an identical re-delivery
+        // within 3s instead of submitting the command twice.
+        const redelivered = finalText && finalText === this.lastFinalText &&
+          Date.now() - this.lastFinalAt < 3000;
+        if (!this.submitted.has(i) && finalText && !redelivered) {
           this.submitted.add(i);
-          fresh.push(this.finals.get(i).trim());
+          this.lastFinalText = finalText; this.lastFinalAt = Date.now();
+          fresh.push(finalText);
         }
       } else {
         interim += text;

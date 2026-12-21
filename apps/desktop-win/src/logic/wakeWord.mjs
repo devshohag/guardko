@@ -17,11 +17,15 @@ export function normalizeAssistantName(raw) {
 /** Lowercase, strip punctuation/diacritics, collapse spaces.
  *  Bangla script is kept (only Latin diacritics fold). */
 export function foldText(raw) {
+  // NFC (not NFKD): NFKD + stripping \p{M} destroyed Bangla vowel
+  // signs/virama (থামো -> থম, গার্ডকো -> গরডক), so Bangla stop/wake
+  // words only matched by accident. Keep combining marks + ZWJ;
+  // strip only Latin combining diacritics (U+0300-036F).
   return String(raw ?? "")
-    .normalize("NFKD")
+    .normalize("NFC")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\u200d\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -106,11 +110,17 @@ export function matchWakeWord(transcript, name = DEFAULT_ASSISTANT_NAME) {
 }
 
 const STOP_PHRASES = [
-  "chup", "chup koro", "chup thako", "tham", "thamo", "ghumao",
-  "ghumiye poro", "stop talking", "be quiet", "go to sleep",
-  "that's all", "thats all", "bye", "goodbye", "allah hafez",
-  "চুপ", "চুপ করো", "থামো", "ঘুমাও",
+  "chup", "chup koro", "chup thako", "tham", "thamo", "thamen",
+  "ghumao", "ghumiye poro", "stop", "stop talking", "be quiet",
+  "go to sleep", "that's all", "thats all", "bye", "goodbye",
+  "allah hafez", "চুপ", "চুপ করো", "চুপ থাকো", "থাম", "থামো",
+  "থামেন", "ঘুমাও", "আর বলো না",
 ];
+// Filler allowed after a stop phrase ("chup koro ekhon please").
+// Anything longer is a real command, not a stop: "bye the way mail
+// bolo" / "stop talking about vps, mail check koro" must NOT stop.
+const STOP_FILLER = new Set(["ekhon", "please", "now", "na", "to",
+  "এখন", "প্লিজ", "না", "তো"]);
 
 /** "Guardko chup" / "that's all" ends the conversation -> quiet. */
 export function isStopPhrase(transcript, name = DEFAULT_ASSISTANT_NAME) {
@@ -120,7 +130,10 @@ export function isStopPhrase(transcript, name = DEFAULT_ASSISTANT_NAME) {
   const body = matched ? command : folded;
   return STOP_PHRASES.some((p) => {
     const f = foldText(p);
-    return body === f || body.startsWith(f + " ");
+    if (body === f) return true;
+    if (!body.startsWith(f + " ")) return false;
+    const rest = body.slice(f.length + 1).split(" ");
+    return rest.length <= 2 && rest.every((t) => STOP_FILLER.has(t));
   });
 }
 
@@ -150,7 +163,7 @@ export class TalkingMode {
 }
 
 export const FOLLOWUP_WINDOW_MS = 12_000;
-const INTERRUPT_WORDS = new Set(["stop", "wait", "tham", "thamo", "chup", "থামো", "চুপ", "দাঁড়াও"]);
+const INTERRUPT_WORDS = new Set(["stop", "wait", "tham", "thamo", "chup", "থাম", "থামো", "চুপ", "দাঁড়াও", "শোনো"]);
 
 /**
  * Directed vs background speech, by phase:

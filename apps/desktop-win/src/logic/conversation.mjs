@@ -26,13 +26,13 @@ export class VadDetector {
     this.bargeIn = bargeIn;
     // Barge-in must ignore side-talk + own-voice echo: louder and
     // sustained much longer than a normal turn start.
-    this.sustainedMs = sustainedMs ?? (bargeIn ? 700 : 90);
-    this.thresholdBase = thresholdBase ?? (bargeIn ? 0.16 : 0.035);
+    this.sustainedMs = sustainedMs ?? (bargeIn ? 500 : 90);
+    this.thresholdBase = thresholdBase ?? (bargeIn ? 0.13 : 0.035);
     this.noiseFloor = 0.008;
     this.speaking = false;
     this.speechStartAt = 0;
     this.lastVoiceAt = 0;
-    this.loudSince = 0;
+    this.loudSince = null;
   }
   threshold() {
     return Math.max(this.thresholdBase, this.noiseFloor * (this.bargeIn ? 8 : 3.5));
@@ -44,7 +44,7 @@ export class VadDetector {
       this.noiseFloor = this.noiseFloor * 0.95 + Math.min(rms, 0.05) * 0.05;
     }
     if (loud) {
-      if (!this.loudSince) this.loudSince = now;
+      if (this.loudSince === null) this.loudSince = now;
       this.lastVoiceAt = now;
       const sustained = now - this.loudSince >= this.sustainedMs;
       if (!this.speaking && sustained) {
@@ -54,7 +54,7 @@ export class VadDetector {
       }
       return null;
     }
-    this.loudSince = 0;
+    this.loudSince = null;
     if (this.speaking &&
         now - this.lastVoiceAt >= this.silenceMs &&
         this.lastVoiceAt - this.speechStartAt >= this.minSpeechMs) {
@@ -69,7 +69,7 @@ export class VadDetector {
   }
   reset() {
     this.speaking = false;
-    this.loudSince = 0;
+    this.loudSince = null;
     this.lastVoiceAt = 0;
     this.speechStartAt = 0;
   }
@@ -120,4 +120,24 @@ export class SpeakDedupe {
     this.seen.set(k, now);
     return true;
   }
+}
+
+/** Reject if `promise` does not settle in ms — a hung transcribe/
+ *  TTS/recorder must never freeze the call in "thinking" forever. */
+export function withTimeout(promise, ms, label = "operation") {
+  return Promise.race([promise, new Promise((_, reject) =>
+    setTimeout(() => reject(new Error(`${label} timed out`)), ms))]);
+}
+
+/** True when a transcript is mostly Guardko's own last reply heard
+ *  back through the speakers (echo), not the user. Token overlap
+ *  >=70% of the shorter side, min 3 tokens so short "yes/হ্যাঁ"
+ *  answers are never swallowed as echo. */
+export function isEchoOfReply(transcript, replyText) {
+  const tok = (t) => new Set(String(t ?? "").normalize("NFC").toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean));
+  const a = tok(transcript), b = tok(replyText);
+  if (a.size < 3 || b.size < 3) return false;
+  let hit = 0; for (const t of a) if (b.has(t)) hit++;
+  return hit / Math.min(a.size, b.size) >= 0.7;
 }
