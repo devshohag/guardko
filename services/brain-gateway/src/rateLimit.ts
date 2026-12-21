@@ -20,7 +20,7 @@
 import { isIP } from "node:net";
 import type { IncomingMessage } from "node:http";
 
-export type RateLimitRoute = "execute" | "events" | "heartbeat" | "stream";
+export type RateLimitRoute = "execute" | "events" | "heartbeat" | "stream" | "transcribe" | "pc";
 
 export interface RouteRateLimit {
   /** Requests per window per client IP. */
@@ -41,6 +41,8 @@ export const DEFAULT_ROUTE_RATE_LIMITS: Readonly<Record<RateLimitRoute, RouteRat
     events: Object.freeze({ perIp: 120, global: 600 }),
     heartbeat: Object.freeze({ perIp: 120, global: 600 }),
     stream: Object.freeze({ perIp: 30, global: 120 }),
+    transcribe: Object.freeze({ perIp: 30, global: 120 }),
+    pc: Object.freeze({ perIp: 120, global: 300 }),
   });
 
 export const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -134,6 +136,8 @@ export class RouteRateLimiters {
       events: build("events"),
       heartbeat: build("heartbeat"),
       stream: build("stream"),
+      transcribe: build("transcribe"),
+      pc: build("pc"),
     };
   }
 
