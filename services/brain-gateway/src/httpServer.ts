@@ -18,7 +18,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  V1_TOOLS,
+  ALL_TOOLS,
   validateEventContract,
   type ActionContract,
   type ConnectorModeSummary,
@@ -32,13 +32,15 @@ import { KellaGate, type GateResult, type ToolExecutor } from "./kellaGate.js";
 import { BrainState } from "./state.js";
 import { EscalationService } from "./escalation.js";
 import { handleMobileHttp } from "./mobileHttp.js";
-import { GeminiLlmRouter } from "./llmGemini.js";
+import { llmRouterFromEnv } from "./apiRouter.js";
+import type { LlmRouterLike } from "./llmGemini.js";
 import { createChatHandler } from "./chatHttp.js";
 import { createExecuteViaGate } from "./gateHttp.js";
 import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
 import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
 import { VpsCommandBus } from "./vpsCommands.js";
+import { PcCommandBus } from "./pcCommands.js";
 import { createCorsPolicy } from "./cors.js";
 import { createDefaultVpsBus, handleVpsHttp, isVpsCommandPath } from "./vpsHttp.js";
 import { assertDistinctSecrets, ephemeralMobileLinkSecret } from "./secrets.js";
@@ -73,6 +75,9 @@ export interface BrainGatewayOptions {
    * clients must never claim live protection unproven.
    */
   readonly connectorModes?: () => ConnectorModeSummary;
+  /** Phase 2 CV store for POST /v1/cv upload + GET /v1/cv profile. */
+  readonly cvStore?: import("./cvStore.js").CvStore;
+  readonly profileStore?: import("./profileStore.js").ProfileStore;
   /** Phase 1.7 escalation; default built from options below. */
   readonly escalation?: EscalationService;
   readonly whatsapp?: WhatsAppDispatcher;
@@ -81,8 +86,8 @@ export interface BrainGatewayOptions {
   readonly pwaDir?: string;
   readonly desktopOfflineAfterMs?: number;
   readonly ackTimeoutMs?: number;
-  /** Gemini LLM router for chat; defaults to keyless labelled stub. */
-  readonly llm?: GeminiLlmRouter;
+  /** LLM router for chat; defaults to env-configured ApiRouter (stub w/o key). */
+  readonly llm?: LlmRouterLike;
   /** Chat messages per minute per IP (default 30). */
   readonly chatRateLimitPerMinute?: number;
   /** Chat messages per minute across all IPs (default 120). */
@@ -92,6 +97,7 @@ export interface BrainGatewayOptions {
   readonly vpsAgentToken?: string;
   /** Shared command bus (same instance the connector registry uses). */
   readonly vpsCommands?: VpsCommandBus;
+  readonly pcCommands?: PcCommandBus;
   /** Extra exact CORS origins (GUARDKO_CORS_ORIGINS); Tauri webview
    *  and loopback dev origins are always allowed. */
   readonly corsOrigins?: readonly string[];
@@ -127,6 +133,7 @@ export interface BrainGateway {
   readonly bus: EventBus;
   readonly escalation: EscalationService;
   readonly vpsCommands: VpsCommandBus;
+  readonly pcCommands: PcCommandBus;
   listen(port: number, host?: string): Promise<number>;
   close(): Promise<void>;
 }
@@ -223,7 +230,8 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     ...(options.now ? { now: options.now } : {}),
     ...(options.appendAudit ? { appendAudit: options.appendAudit } : {}),
   });
-  const llm = options.llm ?? new GeminiLlmRouter();
+  const pcCommands = options.pcCommands ?? new PcCommandBus();
+  const llm = options.llm ?? llmRouterFromEnv({});
   const cors = createCorsPolicy(options.corsOrigins ?? []);
   const sweepTimer = setInterval(() => { void escalation.sweep(); }, 5_000);
   sweepTimer.unref();
@@ -340,7 +348,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
 
     if (path === "/health") {
       if (method !== "GET") return sendError(res, 405, "method not allowed");
-      return sendJson(res, 200, { status: "ok", phase: "1.8", tool_count: V1_TOOLS.length });
+      return sendJson(res, 200, { status: "ok", phase: "1.8", tool_count: ALL_TOOLS.length });
     }
     if (path.startsWith("/mobile/") || path === "/app" || path.startsWith("/app/")) {
       const handled = await handleMobileHttp(
@@ -369,15 +377,35 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
             ? "heartbeat"
             : method === "GET" && path === "/v1/stream"
               ? "stream"
-              : null;
+              : (method === "POST" || method === "PUT") &&
+                  ["/v1/transcribe", "/v1/cv", "/v1/profile", "/v1/config/session"].includes(path)
+                ? "transcribe"
+                : path.startsWith("/v1/pc/commands/")
+                  ? "pc"
+                  : null;
     if (rateRoute && !rateLimitOk(req, res, rateRoute)) return;
 
     if (isVpsCommandPath(path)) {
       await handleVpsHttp(vpsCommands, req, res, path, method, url);
       return;
     }
+    if (path === "/v1/pc/commands/poll" && method === "GET") {
+      return sendJson(res, 200, { commands: pcCommands.poll() });
+    }
+    const pcResult = /^\/v1\/pc\/commands\/([^/]+)\/result$/.exec(path);
+    if (pcResult && method === "POST") {
+      const body = await readJsonBody(req, maxBody);
+      if (!body.ok) return sendError(res, body.status, body.error);
+      const b = (body.value ?? {}) as Record<string, unknown>;
+      let pcId: string;
+      try { pcId = decodeURIComponent(pcResult[1] as string); }
+      catch { return sendError(res, 400, "invalid command id encoding"); }
+      const accepted = pcCommands.submitResult(pcId,
+        { ok: b.ok === true, ...(b.output !== undefined ? { output: b.output } : {}), ...(typeof b.error === "string" ? { error: b.error } : {}) });
+      return sendJson(res, accepted ? 200 : 404, { accepted });
+    }
     if (path === "/v1/tools" && method === "GET") {
-      return sendJson(res, 200, { tools: V1_TOOLS });
+      return sendJson(res, 200, { tools: ALL_TOOLS });
     }
     if (path === "/v1/desktop/heartbeat" && method === "POST") {
       return sendJson(res, 200, escalation.heartbeat());
@@ -402,6 +430,14 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.floor(limit))) : 50;
       return sendJson(res, 200, { entries: options.readAudit ? options.readAudit(safeLimit) : [] });
     }
+    if (path === "/v1/profile" && method === "GET") {
+      if (!options.profileStore) return sendError(res, 404, "profile store not wired");
+      return sendJson(res, 200, { profile: await options.profileStore.get() });
+    }
+    if (path === "/v1/cv" && method === "GET") {
+      if (!options.cvStore) return sendError(res, 404, "CV store not wired");
+      return sendJson(res, 200, { profile: await options.cvStore.profile() });
+    }
     if (path === "/v1/chat" && method === "GET") {
       const limit = Number(url.searchParams.get("limit") ?? "100");
       const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 100;
@@ -421,14 +457,18 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     const approveMatch = /^\/v1\/approve\/([^/]+)$/.exec(path);
     const dismissMatch = /^\/v1\/dismiss\/([^/]+)$/.exec(path);
     const isPostRoute =
-      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || approveMatch || dismissMatch;
+      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || path === "/v1/transcribe" || path === "/v1/cv" || path === "/v1/profile" || path === "/v1/config/session" || approveMatch || dismissMatch;
     if (!isPostRoute) {
-      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest", "/v1/desktop/heartbeat", "/v1/desktop/presence"];
+      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest", "/v1/desktop/heartbeat", "/v1/desktop/presence", "/v1/transcribe", "/v1/cv", "/v1/profile", "/v1/config/session"];
       return sendError(res, known.includes(path) ? 405 : 404, known.includes(path) ? "method not allowed" : "not found");
     }
-    if (method !== "POST") return sendError(res, 405, "method not allowed");
+    if (method !== "POST" && !(path === "/v1/profile" && method === "PUT")) {
+      return sendError(res, 405, "method not allowed");
+    }
 
-    const body = await readJsonBody(req, maxBody);
+    const body = await readJsonBody(req,
+      path === "/v1/transcribe" || path === "/v1/cv"
+        ? Math.max(maxBody, 12 * 1024 * 1024) : maxBody);
     if (!body.ok) return sendError(res, body.status, body.error);
 
     if (path === "/v1/execute") {
@@ -458,7 +498,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
       let escalationResult: { dispatched: boolean; reason: string } | null = null;
       const event = validated.value;
       if (event.severity === "critical" && event.suggested_tool_id) {
-        const tool = V1_TOOLS.find((t) => t.id === event.suggested_tool_id);
+        const tool = ALL_TOOLS.find((t) => t.id === event.suggested_tool_id);
         if (tool?.risk === "CONFIRMED") {
           const action = { tool_id: tool.id, risk_tier: tool.risk,
             params: event.suggested_params ?? {} };
@@ -483,6 +523,72 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
         character: state.characterState(),
         ...persistErrorField(),
       });
+    }
+    if (path === "/v1/profile") {
+      if (!options.profileStore) return sendError(res, 404, "profile store not wired");
+      try {
+        const profile = await options.profileStore.save(
+          (body.value ?? {}) as Record<string, unknown>);
+        return sendJson(res, 200, { profile });
+      } catch (e) {
+        return sendError(res, 400, e instanceof Error ? e.message : "invalid profile");
+      }
+    }
+    if (path === "/v1/cv") {
+      if (!options.cvStore) return sendError(res, 404, "CV store not wired");
+      const b = (body.value ?? {}) as Record<string, unknown>;
+      const filename = typeof b.filename === "string" ? b.filename : "";
+      const content = typeof b.content_base64 === "string" ? b.content_base64 : "";
+      if (!filename || !content || content.length > 7 * 1024 * 1024) {
+        return sendError(res, 400, "filename + content_base64 required (CV max 5MB)");
+      }
+      try {
+        const profile = await options.cvStore.save(
+          filename, Buffer.from(content.replace(/\s/g, ""), "base64"));
+        const preset = options.profileStore
+          ? await options.profileStore.mergeCv(profile) : undefined;
+        return sendJson(res, 201, { profile, ...(preset ? { preset } : {}) });
+      } catch (e) {
+        return sendError(res, 400, e instanceof Error ? e.message : "CV parse failed");
+      }
+    }
+    if (path === "/v1/config/session") {
+      // Wizard BYO key: authenticated, rate-limited above, held in
+      // Brain memory for this session only — never persisted/logged.
+      if (!llm.configureSession) {
+        return sendError(res, 501, "session key config not supported by this Brain");
+      }
+      const b = (body.value ?? {}) as Record<string, unknown>;
+      try {
+        const summary = llm.configureSession({
+          provider: typeof b.provider === "string" ? b.provider : "",
+          apiKey: typeof b.api_key === "string" ? b.api_key : "",
+        });
+        return sendJson(res, 200, { configured: true, ...summary });
+      } catch (e) {
+        return sendError(res, 400, e instanceof Error ? e.message : "invalid config");
+      }
+    }
+    if (path === "/v1/transcribe") {
+      const b = (body.value ?? {}) as Record<string, unknown>;
+      const audio = typeof b.audio_base64 === "string" ? b.audio_base64 : "";
+      const mime = typeof b.mime_type === "string" ? b.mime_type.split(";")[0]!.trim() : "";
+      const allowed = ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav",
+        "audio/mpeg", "audio/mp3", "audio/mp4", "audio/m4a", "audio/aac", "audio/flac"];
+      if (!audio || audio.length > 11 * 1024 * 1024 || !/^[A-Za-z0-9+/=\s]+$/.test(audio)) {
+        return sendError(res, 400, "audio_base64 required (max ~8MB audio)");
+      }
+      if (!allowed.includes(mime)) return sendError(res, 400, "unsupported mime_type");
+      try {
+        const result = await llm.transcribe({
+          audioBase64: audio.replace(/\s/g, ""), mimeType: mime,
+          ...(typeof b.language === "string" && b.language !== "auto"
+            ? { languageHint: b.language } : {}),
+        });
+        return sendJson(res, 200, { ...result, engine: result.mock ? "none" : "gemini-audio" });
+      } catch {
+        return sendError(res, 502, "transcription unavailable; client may fall back to Web Speech");
+      }
     }
     // POST /v1/chat
     return handleChat(req, res, body.value);
@@ -549,6 +655,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     bus,
     escalation,
     vpsCommands,
+    pcCommands,
     listen(port: number, host = "127.0.0.1"): Promise<number> {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
