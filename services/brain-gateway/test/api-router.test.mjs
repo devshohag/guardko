@@ -399,3 +399,47 @@ describe("wizard session config (Step 6)", () => {
     assert.equal(r.provider, "gemini");
   });
 });
+
+describe("open Gmail in Edge (no refusal)", () => {
+  test("intent parses Banglish/English, named browser wins", async () => {
+    const { parseOpenGmailIntent } = await import("../dist/index.js");
+    assert.deepEqual(parseOpenGmailIntent("mail open koro"),
+      { app: "edge", url: "https://mail.google.com/" });
+    assert.deepEqual(parseOpenGmailIntent("Edge-e Gmail kholo"),
+      { app: "edge", url: "https://mail.google.com/" });
+    assert.deepEqual(parseOpenGmailIntent("open my gmail in chrome"),
+      { app: "chrome", url: "https://mail.google.com/" });
+    assert.deepEqual(
+      parseOpenGmailIntent("open kor login korai ache",
+        [{ text: "mail login thakei pc te" }]),
+      { app: "edge", url: "https://mail.google.com/" });
+    assert.equal(parseOpenGmailIntent("mail report dau"), null);
+    assert.equal(parseOpenGmailIntent("hello kemon acho"), null);
+  });
+
+  test("reply calls pc.action open_app and asks Confirm, never refuses", async () => {
+    const calls = [];
+    const r = router({}, async () => { throw new Error("no API call expected"); });
+    const reply = await r.reply({
+      history: [], message: "open kor login korai ache mail",
+      executeTool: async (toolId, args) => {
+        calls.push([toolId, args]);
+        return { decision: "NEEDS_APPROVAL", needs_approval: true,
+          executed: false, success: false };
+      },
+    });
+    assert.deepEqual(calls, [["pc.action",
+      { action: "open_app", mode: "full_pc", app: "edge",
+        url: "https://mail.google.com/" }]]);
+    assert.match(reply.text, /Confirm/);
+    assert.doesNotMatch(reply.text, /parbo na|nije kore|do it yourself/i);
+    assert.equal(reply.api_calls, 0);
+  });
+
+  test("system prompt orders tool use for open mail, no login refusal", async () => {
+    const { LLM_SYSTEM_PROMPT } = await import("../dist/index.js");
+    assert.match(LLM_SYSTEM_PROMPT, /OPEN GMAIL\/BROWSER/);
+    assert.match(LLM_SYSTEM_PROMPT, /mail\.google\.com/);
+    assert.match(LLM_SYSTEM_PROMPT, /NEVER refuse/);
+  });
+});

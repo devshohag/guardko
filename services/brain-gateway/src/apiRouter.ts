@@ -198,6 +198,35 @@ const LOCAL_COMMANDS: readonly { pattern: RegExp; toolId: string; label: string 
     toolId: "mailmon.mail_queue_status", label: "Mail queue" },
 ];
 const HELP_PATTERN = /^(help|ki korte paro|what can you do)\??$/i;
+
+/** Open-Gmail intent (live-test fix): "mail/Gmail open koro",
+ *  "Edge-e Gmail kholo", "login korai ache open kor" must call the
+ *  pc.action open_app tool — the model kept refusing ("I cannot log
+ *  in, do it yourself") instead of opening the already-logged-in
+ *  inbox. Deterministic Tier 0, zero API cost; Confirm card still
+ *  gates execution. Password/OTP are never typed by Guardko. */
+const MAIL_WORD = /\b(gmail|g-?mail|mail|inbox|e-?mail)\b|মেইল|জিমেইল|ইনবক্স/i;
+const OPEN_WORD =
+  /\b(open|kholo|khol|khule|chalu|login|dekhao|show|launch|start)\b|খোল|খুল|চালু|দেখাও|লগইন/i;
+const BROWSER_WORD = /\b(edge|chrome|firefox|browser)\b|ব্রাউজার/i;
+export function parseOpenGmailIntent(
+  message: string,
+  history: readonly { text: string }[] = [],
+): { app: string; url: string } | null {
+  const m = message.trim();
+  if (m.length > 160) return null;
+  const app = /\bchrome\b/i.test(m) ? "chrome"
+    : /\bfirefox\b/i.test(m) ? "firefox" : "edge";
+  if (MAIL_WORD.test(m) && (OPEN_WORD.test(m) || BROWSER_WORD.test(m))) {
+    return { app, url: "https://mail.google.com/" };
+  }
+  // Follow-up "open kor, login korai ache" after mail/browser talk.
+  if (OPEN_WORD.test(m) && /\blogin\b|লগইন/i.test(m) &&
+      history.slice(-6).some((h) => MAIL_WORD.test(h.text) || BROWSER_WORD.test(h.text))) {
+    return { app, url: "https://mail.google.com/" };
+  }
+  return null;
+}
 const BIG_PATTERN =
   /\b(big model|deep think|boro model|complex|architecture|debug|analy[sz]e|compare|plan koro)\b/i;
 
@@ -302,6 +331,9 @@ export class ApiRouter {
     readonly executeTool: LlmToolExecutor;
   }): Promise<LlmReply> {
     const message = input.message.trim();
+    // Tier 0 open-Gmail: deterministic tool call, never a refusal.
+    const gmail = parseOpenGmailIntent(message, input.history);
+    if (gmail) return this.#openGmail(message, gmail, input.executeTool);
     // Tier 0: deterministic local commands, zero API cost, gate-executed.
     const local = await this.#localCommand(message, input.executeTool);
     if (local) return local;
@@ -337,6 +369,42 @@ export class ApiRouter {
       this.#cacheSet(cacheKey, reply);
     }
     return reply;
+  }
+
+  async #openGmail(
+    message: string,
+    gmail: { app: string; url: string },
+    executeTool: LlmToolExecutor,
+  ): Promise<LlmReply> {
+    const response = await executeTool("pc.action", {
+      action: "open_app", mode: "full_pc", app: gmail.app, url: gmail.url,
+    });
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const bangla = isBanglaOrBanglish(message);
+    const needsApproval = response.needs_approval === true ||
+      decision === "NEEDS_APPROVAL";
+    const failed = !needsApproval &&
+      (response.success === false || response.executed === false);
+    const detail = JSON.stringify(
+      redactToolResult({ ...response }, [this.settings.apiKey])).slice(0, 300);
+    const appName = gmail.app === "edge" ? "Edge"
+      : gmail.app === "chrome" ? "Chrome" : "Firefox";
+    const text = needsApproval
+      ? (bangla
+        ? `Confirm card-e tap koro, ${appName}-e Gmail khulbe। Login kora thakle inbox-i asbe; login page asle tumi nije login korba, password ami dibo na।`
+        : `Tap Confirm and Gmail will open in ${appName}. If you're already signed in you'll see your inbox; if a sign-in page appears, you sign in yourself — I never type passwords.`)
+      : failed
+        ? (bangla
+          ? `${appName}-e Gmail khulte parlam na — ${detail}`
+          : `I couldn't open Gmail in ${appName} — ${detail}`)
+        : (bangla
+          ? `${appName}-e Gmail khule diyechi। Login kora thakle inbox dekhba।`
+          : `Opened Gmail in ${appName}. If you're signed in, you'll see your inbox.`);
+    return {
+      text, mock: false,
+      tool_calls: [{ tool_id: "pc.action", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0,
+    };
   }
 
   async #localCommand(
