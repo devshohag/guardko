@@ -9,7 +9,8 @@
 export const PC_MODES = ["isolated", "full_pc"];
 export const normalizePcMode = (v) => (v === "full_pc" ? "full_pc" : "isolated");
 const SECRET_RE = /(password|passwd|pwd|otp|one[- ]?time|cvv|cvc|card[- ]?number|pin\b|secret|token|api[- ]?key|credential)/i;
-const ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll"];
+const ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads"];
+export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"];
 
 /** Returns {ok, mode, action} or {ok:false, error}. */
 export function validatePcCommand(command, settingsMode) {
@@ -21,6 +22,15 @@ export function validatePcCommand(command, settingsMode) {
   }
   const action = command?.tool_id === "pc.read" ? "read" : p.action;
   if (!ACTIONS.includes(action)) return { ok: false, error: "typed action not in allowlist" };
+  if ((action === "open_app" || action === "upload_cv_downloads" || p.read_query) && requested !== "full_pc") {
+    return { ok: false, error: "this action needs full PC mode (opt-in in desktop settings)" };
+  }
+  if (action === "open_app" && !PC_APPS.includes(p.app)) {
+    return { ok: false, error: "app not in allowlist" };
+  }
+  if (action === "upload_cv_downloads" && !/^[^\\/:*?"<>|]+\.pdf$/i.test(String(p.element_name ?? ""))) {
+    return { ok: false, error: "CV filename must be a plain Downloads PDF name" };
+  }
   const target = `${p.selector ?? ""} ${p.element_name ?? ""}`;
   if (["fill", "type", "read"].includes(action) && SECRET_RE.test(target)) {
     return { ok: false, error: "secret field blocked" };

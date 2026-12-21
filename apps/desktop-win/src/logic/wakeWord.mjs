@@ -65,15 +65,21 @@ function tokenMatches(token, alias) {
   return editDistance(token, alias) <= (alias.length >= 9 ? 2 : 1);
 }
 
+const GREETING_PREFIX = new Set(["hey", "hello", "hi", "oi", "ei", "acha", "accha", "হ্যালো", "এই", "আচ্ছা"]);
+
 /**
- * Spot the wake name anywhere in a transcript.
- * Returns { matched, command } — command is whatever followed the
- * name ("Guardko, mail check koro" -> "mail check koro"), so a
- * one-breath command can go straight into the conversation.
+ * Spot the wake name and decide whether the speech is DIRECTED at
+ * the assistant or side-talk/background chatter (Mouse live test:
+ * people talking nearby must not wake/interrupt it).
+ * Directed = name at the start (optionally after a greeting), or a
+ * short utterance that is basically just calling the name.
+ * Name buried mid-sentence in a longer sentence = side-talk:
+ * matched stays true (we heard it) but directed=false -> ignore.
+ * Returns { matched, directed, command }.
  */
 export function matchWakeWord(transcript, name = DEFAULT_ASSISTANT_NAME) {
   const folded = foldText(transcript);
-  if (!folded) return { matched: false, command: "" };
+  if (!folded) return { matched: false, directed: false, command: "" };
   const tokens = folded.split(" ");
   for (const alias of wakeAliases(name)) {
     const parts = alias.split(" ");
@@ -82,11 +88,16 @@ export function matchWakeWord(transcript, name = DEFAULT_ASSISTANT_NAME) {
         parts.length === 1 ? tokenMatches(tokens[i + j], p)
           : tokens[i + j] === p);
       if (hit) {
-        return { matched: true, command: tokens.slice(i + parts.length).join(" ") };
+        const before = tokens.slice(0, i);
+        const directed = i === 0 ||
+          (i <= 2 && before.every((t) => GREETING_PREFIX.has(t))) ||
+          tokens.length <= parts.length + 2;
+        return { matched: true, directed,
+          command: tokens.slice(i + parts.length).join(" ") };
       }
     }
   }
-  return { matched: false, command: "" };
+  return { matched: false, directed: false, command: "" };
 }
 
 const STOP_PHRASES = [
@@ -131,4 +142,42 @@ export class TalkingMode {
     }
     return this.state;
   }
+}
+
+export const FOLLOWUP_WINDOW_MS = 12_000;
+const INTERRUPT_WORDS = new Set(["stop", "wait", "tham", "thamo", "chup", "থামো", "চুপ", "দাঁড়াও"]);
+
+/**
+ * Directed vs background speech, by phase:
+ * - quiet: only a directed wake name counts; side-talk ignored.
+ * - listening: name-directed always counts; a plain follow-up counts
+ *   only inside the follow-up window after Guardko's last reply
+ *   (msSinceReply null = first turn after wake/manual tap). After
+ *   the window, nearby conversation is background until the name.
+ * - speaking (barge-in candidate): only name-directed speech or a
+ *   short interrupt word counts; side-talk must not cut the reply.
+ * Returns { directed, command, reason } — command has the wake name
+ * stripped when present.
+ */
+export function classifyDirectedSpeech(transcript, name = DEFAULT_ASSISTANT_NAME,
+  { phase = "listening", msSinceReply = null, followupMs = FOLLOWUP_WINDOW_MS } = {}) {
+  const hit = matchWakeWord(transcript, name);
+  const folded = foldText(transcript);
+  if (hit.directed) {
+    return { directed: true, command: hit.command || folded, reason: "wake-name" };
+  }
+  if (phase === "quiet") {
+    return { directed: false, command: "", reason: hit.matched ? "side-talk-name" : "background" };
+  }
+  if (phase === "speaking") {
+    const tokens = folded.split(" ").filter(Boolean);
+    if (tokens.length <= 3 && tokens.some((t) => INTERRUPT_WORDS.has(t))) {
+      return { directed: true, command: folded, reason: "interrupt" };
+    }
+    return { directed: false, command: "", reason: "side-talk-speaking" };
+  }
+  if (msSinceReply === null || msSinceReply <= followupMs) {
+    return { directed: true, command: folded, reason: "followup" };
+  }
+  return { directed: false, command: "", reason: "background-after-window" };
 }

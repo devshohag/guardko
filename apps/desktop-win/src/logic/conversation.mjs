@@ -20,10 +20,14 @@ export function rmsOf(frame) {
  * echo of Guardko's own voice does not interrupt itself.
  */
 export class VadDetector {
-  constructor({ silenceMs = 900, minSpeechMs = 350, bargeIn = false } = {}) {
+  constructor({ silenceMs = 1600, minSpeechMs = 450, bargeIn = false, sustainedMs, thresholdBase } = {}) {
     this.silenceMs = silenceMs;
     this.minSpeechMs = minSpeechMs;
     this.bargeIn = bargeIn;
+    // Barge-in must ignore side-talk + own-voice echo: louder and
+    // sustained much longer than a normal turn start.
+    this.sustainedMs = sustainedMs ?? (bargeIn ? 700 : 90);
+    this.thresholdBase = thresholdBase ?? (bargeIn ? 0.16 : 0.035);
     this.noiseFloor = 0.008;
     this.speaking = false;
     this.speechStartAt = 0;
@@ -31,8 +35,7 @@ export class VadDetector {
     this.loudSince = 0;
   }
   threshold() {
-    const base = this.bargeIn ? 0.09 : 0.035;
-    return Math.max(base, this.noiseFloor * (this.bargeIn ? 6 : 3.5));
+    return Math.max(this.thresholdBase, this.noiseFloor * (this.bargeIn ? 8 : 3.5));
   }
   push(rms, now) {
     const loud = rms >= this.threshold();
@@ -43,7 +46,7 @@ export class VadDetector {
     if (loud) {
       if (!this.loudSince) this.loudSince = now;
       this.lastVoiceAt = now;
-      const sustained = now - this.loudSince >= (this.bargeIn ? 220 : 90);
+      const sustained = now - this.loudSince >= this.sustainedMs;
       if (!this.speaking && sustained) {
         this.speaking = true;
         this.speechStartAt = this.loudSince;
