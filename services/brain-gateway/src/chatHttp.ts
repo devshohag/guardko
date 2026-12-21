@@ -131,6 +131,33 @@ export interface ChatHttpDeps {
   readonly globalRateLimitPerMinute?: number;
 }
 
+/**
+ * Downloads CV consent flow (live-test fix): the LLM found the PDF,
+ * asked "upload korte chao?" in chat, the user said yes, and the LLM
+ * just asked again — it never called pc.action, so no Confirm card
+ * ever appeared and the upload never completed. Consent in chat now
+ * deterministically creates the CONFIRMED pending approval through
+ * the gate (the card tap is still the human approval; nothing
+ * auto-approves), with no LLM call and no extra API cost.
+ */
+export const CV_CONSENT_TTL_MS = 10 * 60_000;
+const CV_NEGATION = /\b(na|no|nope|thak|lagbe na|korbo na|koro na|don't|do not|stop|batil|cancel)\b|না|থাক|লাগবে না/i;
+const CV_CONSENT = /^(yes|yeah|yep|ok|okay|ha|hya|hmm|thik ache|upload koro|upload koren|upload korechi|upload kore dau|koro|koren|check koro|dekho|হ্যাঁ|ঠিক আছে|আপলোড করো|করো)[\s!.]*$/i;
+const CV_UPLOAD_INTENT =
+  /(\b(cv|resume)\b|সিভি)[\s\S]{0,60}\b(upload|check|standard|dekho|dekh|pathao|nau|নাও)\b|\b(upload|check)\b[\s\S]{0,40}(\b(cv|resume)\b|সিভি)|downloads?[\s\S]{0,40}\b(cv|resume|pdf|upload)\b/i;
+export function isCvConsent(message: string): boolean {
+  return !CV_NEGATION.test(message) && CV_CONSENT.test(message.trim());
+}
+export function isCvUploadIntent(message: string): boolean {
+  return !CV_NEGATION.test(message) && CV_UPLOAD_INTENT.test(message);
+}
+/** Exact Downloads PDF filename from a pc.read gate body, or null. */
+export function downloadsPdfFilename(body: Record<string, unknown>): string | null {
+  const result = body.result as { data?: { first_pdf?: { filename?: unknown } } } | undefined;
+  const name = result?.data?.first_pdf?.filename;
+  return typeof name === "string" && /^[^\\/:*?"<>|]+\.pdf$/i.test(name) ? name : null;
+}
+
 export function createChatHandler(
   deps: ChatHttpDeps,
 ): (req: IncomingMessage, res: ServerResponse, bodyValue: unknown) => Promise<void> {
@@ -141,6 +168,9 @@ export function createChatHandler(
       ? { globalLimit: deps.globalRateLimitPerMinute } : {}),
   });
   const seenClientIds = new Map<string, Promise<{ status: number; payload: unknown }>>();
+  // Last Downloads PDF the desktop reported (name only), so a chat
+  // "yes" can complete the upload without another LLM round-trip.
+  let lastDownloadsCv: { filename: string; at: number } | null = null;
   return async (req, res, bodyValue) => {
     const input = bodyValue as { message?: unknown; client_message_id?: unknown } | null;
     const clientId = typeof input?.client_message_id === "string" &&
@@ -171,6 +201,56 @@ export function createChatHandler(
     }
     const history = deps.state.chatHistory(50);
     const userMessage = deps.state.addChat("user", message);
+    const nowMs = deps.now?.() ?? Date.now();
+    const rememberedCv = lastDownloadsCv &&
+      nowMs - lastDownloadsCv.at < CV_CONSENT_TTL_MS ? lastDownloadsCv.filename : null;
+    if ((rememberedCv && isCvConsent(message)) || isCvUploadIntent(message)) {
+      // Auto-upload after yes: resolve the exact file (remembered, or
+      // one deterministic pc.read), then create the Confirm card via
+      // the gate. The LLM is not consulted, so it cannot loop asking.
+      let filename = rememberedCv;
+      let readError: string | null = null;
+      if (!filename) {
+        const { body } = await deps.executeViaGate({
+          tool_id: "pc.read", risk_tier: "SILENT",
+          params: { mode: "full_pc", read_query: "downloads_first_pdf" },
+        });
+        filename = downloadsPdfFilename(body);
+        if (filename) lastDownloadsCv = { filename, at: nowMs };
+        else readError = String(
+          (body.result as { message?: unknown } | undefined)?.message ??
+          body.reason ?? "Downloads folder read kora jay nai");
+      }
+      const bangla = /[ঀ-৿]|\b(koro|ache|tumi|amar|dekho|bolo)\b/i.test(message);
+      let text: string;
+      let toolCalls: Array<{ tool_id: string; decision: string }> = [];
+      if (!filename) {
+        text = bangla
+          ? `Downloads folder theke CV PDF pawa jay nai (${readError}). Full PC mode on ache kina Settings-e dekho, tarpor abar bolo.`
+          : `I could not read a CV PDF from Downloads (${readError}). Check Full PC mode is on in Settings, then ask again.`;
+      } else {
+        const { body } = await deps.executeViaGate({
+          tool_id: "pc.action", risk_tier: "CONFIRMED",
+          params: { action: "upload_cv_downloads", mode: "full_pc", element_name: filename },
+        });
+        toolCalls = [{ tool_id: "pc.action", decision: String(body.decision ?? "") }];
+        text = body.needs_approval
+          ? (bangla
+            ? `ঠিক আছে — ${filename} আপলোডের Confirm card দিয়েছি। Card-এ Confirm চাপলেই CV upload হয়ে যাবে, তারপর আমি check করে বলব।`
+            : `Done — I created the Confirm card to upload ${filename}. Tap Confirm and the CV uploads; then I can check it.`)
+          : (bangla
+            ? `CV upload শুরু করা গেল না (${String(body.reason ?? body.error ?? "unknown")}). Full PC mode on করে আবার বলো।`
+            : `Could not start the CV upload (${String(body.reason ?? body.error ?? "unknown")}). Turn on Full PC mode and ask again.`);
+      }
+      const reply = deps.state.addChat("assistant", text);
+      deps.bus.publish("chat", { user: userMessage, reply });
+      return finish(201, {
+        message: userMessage, reply,
+        llm: { mock: false, tier: "local", api_calls: 0, tool_calls: toolCalls },
+        character: deps.state.characterState(),
+        ...deps.persistErrorField(),
+      });
+    }
     const llmReply = await deps.llm.reply({
       history,
       message,
@@ -181,6 +261,10 @@ export function createChatHandler(
           risk_tier: tool?.risk,
           params: { ...params },
         });
+        if (toolId === "pc.read" && params.read_query === "downloads_first_pdf") {
+          const filename = downloadsPdfFilename(body);
+          if (filename) lastDownloadsCv = { filename, at: deps.now?.() ?? Date.now() };
+        }
         return body;
       },
     });

@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/api-router.test.mjs test/brain-api-qa.test.mjs test/brain-api.test.mjs test/connectors-gemini.test.mjs test/connectors-production.test.mjs test/connectors.test.mjs test/cors.test.mjs test/env-file.test.mjs test/escalation-qa.test.mjs test/escalation.test.mjs test/honesty.test.mjs test/kella-gate-qa.test.mjs test/kella-gate.test.mjs test/llm-gemini-minors.test.mjs test/llm-gemini.test.mjs test/proactive.test.mjs test/security-batch-c.test.mjs test/supabase-store.test.mjs test/vps-allowlist.test.mjs test/vps-commands.test.mjs test/personal-assistant.test.mjs"
+    "test": "node --test test/api-router.test.mjs test/brain-api-qa.test.mjs test/brain-api.test.mjs test/connectors-gemini.test.mjs test/connectors-production.test.mjs test/connectors.test.mjs test/cors.test.mjs test/env-file.test.mjs test/escalation-qa.test.mjs test/escalation.test.mjs test/honesty.test.mjs test/kella-gate-qa.test.mjs test/kella-gate.test.mjs test/llm-gemini-minors.test.mjs test/llm-gemini.test.mjs test/proactive.test.mjs test/security-batch-c.test.mjs test/supabase-store.test.mjs test/vps-allowlist.test.mjs test/vps-commands.test.mjs test/personal-assistant.test.mjs test/cv-upload-flow.test.mjs"
   },
   "type": "module",
   "types": "./dist/index.d.ts",
