@@ -157,6 +157,9 @@ export function outcomeFromGateBody(body: Record<string, unknown>): ToolOutcome 
   if (body.decision === "DENY" || body.success === false || body.executed === false) {
     return "failed";
   }
+  const data = body.data as Record<string, unknown> | undefined;
+  if (data?.outcome === "unverified") return "unverified";
+  if (data?.outcome === "failed") return "failed";
   if (body.decision === "ALLOW" && body.success === true) return "done";
   if (body.decision === "ALLOW") return "unverified";
   return "failed";

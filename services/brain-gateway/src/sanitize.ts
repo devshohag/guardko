@@ -82,10 +82,11 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
   since_days: { pattern: /^\d{1,2}$/, label: "a number of days" },
   // Step 4 pc.* typed actions (validatePcParams re-checks semantics).
   mode: { pattern: /^(isolated|full_pc)$/, label: "isolated or full_pc" },
-  action: { pattern: /^(navigate|read|click|fill|type|key|scroll|open_app|upload_cv_downloads|git_init|git_add|git_commit|git_push|create_folder)$/, label: "a typed PC action" },
+  action: { pattern: /^(navigate|read|click|fill|type|key|scroll|open_app|upload_cv_downloads|git_init|git_add|git_commit|git_push|create_folder|open_folder|write_note)$/, label: "a typed PC action" },
   app: { pattern: /^(edge|chrome|firefox|notepad|calculator|explorer|vscode|word|excel|powerpoint)$/, label: "an allowlisted app" },
   read_query: { pattern: /^(downloads_first_pdf|git_status)$/, label: "downloads_first_pdf or git_status" },
   folder: { pattern: /^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/, label: "an absolute Windows folder path like D:\\project" },
+  filename: { pattern: /^[^\\/:*?"<>|]{1,80}\.(md|txt)$/i, label: "a plain .md/.txt filename" },
   note_folder: { pattern: /^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/, label: "an absolute Windows folder path like D:\\DOTNET_JOB" },
   branch: { pattern: /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/, label: "a git branch name" },
   remote_url: { pattern: /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~%\/-]+$/, label: "an https git remote URL without credentials" },
@@ -98,7 +99,7 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
  *  SMTP header-validated downstream. Cap + control-char ban only. */
 const FREE_TEXT: Readonly<Record<string, number>> = {
   query: 200, location: 80, subject: 300, body: 20000, job_title: 160, company: 160, job_url: 500, site: 40,
-  url: 2048, selector: 500, element_name: 200, text: 2000, commit_message: 200,
+  url: 2048, selector: 500, element_name: 200, text: 20000, commit_message: 200,
 };
 
 function isValidIpv4(value: string): boolean {
