@@ -652,8 +652,8 @@ test("voice call: VAD auto-send on pause, blip ignored, barge-in strict", () => 
   assert.equal(barge.push(0.05, 0), null); // own-voice echo level
   assert.equal(barge.push(0.05, 500), null);
   barge.push(0.25, 1000);
-  assert.equal(barge.push(0.25, 1500), null); // side-talk: needs 700ms sustained
-  assert.equal(barge.push(0.25, 1750), "speech-start"); // real interrupt
+  assert.equal(barge.push(0.25, 1400), null); // side-talk: needs 500ms sustained
+  assert.equal(barge.push(0.25, 1550), "speech-start"); // real interrupt
   const echo = new VadDetector({ bargeIn: true });
   echo.push(0.12, 0); assert.equal(echo.push(0.12, 2000), null); // below barge threshold
   assert.ok(rmsOf(new Float32Array([0.5, -0.5])) > 0.49);
@@ -803,4 +803,50 @@ test("design: last chat sticks bottom, mock one line, bottom resize grip", () =>
   const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
   assert.match(rust, /fn resize_drawer/); assert.match(rust, /clamp_drawer_size/);
   assert.match(rust, /drawer_width/);
+});
+
+import { foldText } from "../src/logic/wakeWord.mjs";
+import { withTimeout, isEchoOfReply } from "../src/logic/conversation.mjs";
+test("claude voice: bangla marks, thamo/chup, false stop, echo, bn_BD", async () => {
+  // Combining marks survive folding (vowel signs + virama).
+  assert.equal(foldText("থামো!"), "থামো");
+  assert.equal(foldText("গার্ডকো শোনো"), "গার্ডকো শোনো");
+  assert.equal(foldText("সুনেরা, মেইল চেক করো"), "সুনেরা মেইল চেক করো");
+  assert.equal(matchWakeWord("সুনেরা মেইল চেক করো", "Sunera").directed, true);
+  // thamo/chup in Bangla + Banglish stop; filler ok.
+  for (const t of ["থামো", "থাম", "চুপ", "চুপ করো", "Sunera থামো",
+    "thamo", "chup koro ekhon", "আর বলো না"]) {
+    assert.equal(isStopPhrase(t, "Sunera"), true, t);
+  }
+  // False stop: stop word inside a real command must not stop.
+  for (const t of ["bye the way mail check koro",
+    "stop talking about vps mail bolo", "chup kore golpo ta bolo",
+    "that's all the mail i got check koro"]) {
+    assert.equal(isStopPhrase(t, "Sunera"), false, t);
+  }
+  // bn_BD stored value normalizes to BCP-47 everywhere.
+  assert.equal(spokenLang("bn_BD"), "bn-BD");
+  assert.equal(normalizeVoiceLang("bn_BD"), "bn-BD");
+  assert.equal(normalizeVoiceLang("BN-bd"), "bn-BD");
+  // Echo: own reply heard back is dropped; short yes never is.
+  assert.equal(isEchoOfReply("মেইল চেক করে বলছি কোনো নতুন মেইল নেই",
+    "মেইল চেক করে বলছি, কোনো নতুন মেইল নেই।"), true);
+  assert.equal(isEchoOfReply("হ্যাঁ", "মেইল চেক করে বলছি কোনো নতুন মেইল নেই"), false);
+  assert.equal(isEchoOfReply("edge open koro ekhon", "mail check kore bolchi"), false);
+  // Hang guard rejects instead of freezing the call.
+  await assert.rejects(withTimeout(new Promise(() => {}), 20, "transcribe"), /timed out/);
+  assert.equal(await withTimeout(Promise.resolve(7), 1000), 7);
+  // Short yes passes VAD min-speech used by the call loop.
+  const vad = new VadDetector({ silenceMs: 1400, minSpeechMs: 200 });
+  vad.push(0.2, 0); assert.equal(vad.push(0.2, 120), "speech-start");
+  vad.push(0.2, 260); vad.push(0.001, 400);
+  assert.equal(vad.push(0.001, 1700), "speech-end");
+  // WebSpeech final re-delivered after restart submits once.
+  const vs = new VoiceSession("");
+  assert.equal(vs.handle([{ isFinal: true, transcript: "mail check koro" }]).submit, "mail check koro");
+  assert.equal(vs.handle([{ isFinal: true, transcript: "mail check koro" }]).submit, null);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /voiceTurn/); assert.match(main, /isEchoOfReply/);
+  assert.match(main, /withTimeout\(brain\.fetchJson\("\/v1\/transcribe"/);
+  assert.match(main, /restarts > 8/); assert.match(main, /e\.resultIndex/);
 });

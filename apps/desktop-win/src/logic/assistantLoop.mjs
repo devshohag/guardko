@@ -12,7 +12,10 @@ import { matchWakeWord, isStopPhrase } from "./wakeWord.mjs";
  *  Bangla + the wake name. Cloud transcription still auto-detects
  *  English/other speech; the hint only biases it correctly. */
 export function spokenLang(setting) {
-  return !setting || setting === "auto" ? "bn-BD" : setting;
+  if (!setting || setting === "auto") return "bn-BD";
+  // "bn_BD" (OS/Rust style) is invalid for SpeechRecognition/Brain.
+  const [lang, region] = String(setting).replace(/_/g, "-").split("-");
+  return region ? `${lang.toLowerCase()}-${region.toUpperCase()}` : lang.toLowerCase();
 }
 export const isBanglaUi = (setting) => spokenLang(setting).startsWith("bn");
 
