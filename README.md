@@ -86,8 +86,13 @@ go through the existing offline escalation. No new tools: the locked
 Mail (`mail.search/read/reply_check` SILENT, `mail.send` CONFIRMED via
 IMAP/SMTP app password), public job search + dated note (LinkedIn
 search URL only — no login/scraping), `assistant.daily_report`.
-Voice: cloud transcription primary (`POST /v1/transcribe`, Gemini
-audio, auto language — English/Bangla/any), Web Speech fallback.
+Voice call: tap mic once and just talk — VAD auto-sends on a pause,
+Guardko speaks the reply (Bangla via cloud TTS `POST /v1/tts`,
+Gemini speech, even when the PC has no Bangla voice; local voice
+otherwise), then listens again with no tap. Talking over Guardko
+interrupts it (barge-in, echo-cancelled mic). Tap mic again to end.
+Transcription: cloud primary (`POST /v1/transcribe`, Gemini audio,
+auto language — English/Bangla/any), Web Speech fallback.
 Note: transcription is Gemini-only for now — with a non-Gemini chat
 provider (Claude/OpenAI/Groq/DeepSeek) `/v1/transcribe` returns a
 labelled mock and the desktop falls back to Web Speech; chat tools
