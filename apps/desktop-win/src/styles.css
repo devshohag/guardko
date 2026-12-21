@@ -230,3 +230,9 @@ html, body { background: transparent; overflow: hidden; }
 #app[data-mood="idle"] .fox-blink{animation:foxBlink 8s linear infinite}
 #app[data-mood="idle"] .fox-ear-half{animation:foxEarHalf 8s linear infinite}
 #app[data-mood="idle"] .fox-ear{animation:foxEarTwitch 8s linear infinite}
+
+/* Persistent MOCK / DEMO banner: sample data must never look real. */
+#mock-banner{margin:10px 10px 0;padding:8px 11px;border-radius:12px;font-size:11.5px;line-height:1.4;color:#FDE68A;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.55)}
+#mock-banner[hidden]{display:none}
+#drawer:has(#settings:not([hidden])) #mock-banner,#drawer:has(#wizard:not([hidden])) #mock-banner{display:none}
+#brain-advanced summary{cursor:pointer;color:var(--muted);font-size:12px}
