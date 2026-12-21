@@ -38,6 +38,7 @@ import { createChatHandler } from "./chatHttp.js";
 import { createExecuteViaGate } from "./gateHttp.js";
 import type { WhatsAppDispatcher } from "./whatsapp.js";
 import { acceptWebSocket, isWebSocketUpgrade } from "./wsStream.js";
+import { RealtimeSession } from "./realtimeSession.js";
 import { handleSse, readJsonBody, readRawBody, sendError, sendJson } from "./httpUtil.js";
 import { VpsCommandBus } from "./vpsCommands.js";
 import { PcCommandBus } from "./pcCommands.js";
@@ -641,6 +642,87 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
   server.on("upgrade", (req, socket, head) => {
     void head;
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/v1/realtime" && isWebSocketUpgrade(req)) {
+      // Browser WebSocket cannot set Authorization: token rides
+      // Sec-WebSocket-Protocol ("bearer.<token>"), never the URL.
+      const protocols = String(req.headers["sec-websocket-protocol"] ?? "")
+        .split(",").map((v) => v.trim());
+      const bearer = protocols.find((v) => v.startsWith("bearer."))?.slice(7);
+      const presented = bearer ? sha256(bearer) : null;
+      const ip = clientIp(req, trustProxy);
+      if (authLimiter.isLimited(ip) ||
+          !(presented && timingSafeEqual(presented, tokenHash)) &&
+          !authorized(req)) {
+        if (!authLimiter.isLimited(ip)) authLimiter.recordFailure(ip);
+        const status = authLimiter.isLimited(ip)
+          ? "429 Too Many Requests" : "401 Unauthorized";
+        socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+        socket.destroy();
+        return;
+      }
+      authLimiter.clear(ip);
+      const releaseStream = acquireStreamSlot(ip);
+      if (!releaseStream) {
+        socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      let session: RealtimeSession | null = null;
+      const connection = acceptWebSocket(req, socket, () => {
+        session?.close();
+        streamClosers.delete(closeConnection);
+        releaseStream();
+      }, {
+        protocol: "guardko-realtime",
+        onMessage: (text) => {
+          let msg: { type?: string; data?: string; text?: string;
+            name?: string; language?: string };
+          try { msg = JSON.parse(text) as typeof msg; } catch { return; }
+          if (!session) {
+            const config = llm.realtimeConfig?.() ??
+              { provider: "none", apiKey: "", models: [] };
+            session = new RealtimeSession({
+              config: { ...config,
+                ...(typeof msg.name === "string" && msg.name.trim()
+                  ? { assistantName: msg.name.trim().slice(0, 40) } : {}),
+                ...(typeof msg.language === "string"
+                  ? { language: msg.language.slice(0, 16) } : {}) },
+              executeTool: async (toolId, params) => {
+                const tool = ALL_TOOLS.find((t) => t.id === toolId);
+                const { body } = await executeViaGate({
+                  tool_id: toolId, risk_tier: tool?.risk, params: { ...params },
+                });
+                return body;
+              },
+              onEvent: (event) => {
+                connection.send(JSON.stringify(event));
+                if (event.type === "transcript_in" && event.final && event.text) {
+                  const user = state.addChat("user", event.text.slice(0, 4000));
+                  bus.publish("chat", { user });
+                }
+                if (event.type === "transcript_out" && event.final && event.text) {
+                  const reply = state.addChat("assistant", event.text.slice(0, 4000));
+                  bus.publish("chat", { reply });
+                }
+              },
+            });
+          }
+          if (msg.type === "wake") void session.wake();
+          else if (msg.type === "sleep") session.sleep();
+          else if (msg.type === "audio" && typeof msg.data === "string") {
+            session.sendAudio(msg.data);
+          } else if (msg.type === "text" && typeof msg.text === "string") {
+            session.sendText(msg.text);
+          } else if (msg.type === "interrupt") session.interrupt();
+        },
+      });
+      const closeConnection = (): void => {
+        session?.close(); releaseStream(); connection.close();
+      };
+      streamClosers.add(closeConnection);
+      connection.send(JSON.stringify({ type: "state", state: "asleep" }));
+      return;
+    }
     if (url.pathname !== "/v1/stream" || !isWebSocketUpgrade(req)) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       socket.destroy();

@@ -144,6 +144,8 @@ export interface LlmRouterLike {
   /** Optional wizard BYO-key session config (ApiRouter only). */
   configureSession?(input: { provider: string; apiKey?: string; model?: string }):
     Record<string, unknown>;
+  /** Realtime Live session config (key stays in Brain). */
+  realtimeConfig?(): { provider: string; apiKey: string; models: string[] };
   reply(input: {
     readonly history: readonly ChatMessage[];
     readonly message: string;
