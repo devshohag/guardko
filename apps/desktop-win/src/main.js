@@ -430,8 +430,11 @@ function unlockAudio() {
   }
   refreshVoices();
 }
-document.addEventListener("pointerdown", unlockAudio, { once: true });
-document.addEventListener("keydown", unlockAudio, { once: true });
+// Not {once}: a context created without a gesture (talking mode
+// auto-start) stays suspended and the mic worklet never runs —
+// every later tap/key retries resume() inside the gesture.
+document.addEventListener("pointerdown", unlockAudio);
+document.addEventListener("keydown", unlockAudio);
 
 function stopSpeaking() {
   speakGen++;
@@ -550,7 +553,7 @@ function feedCapture(samples) {
   if (!resampler || !pieceHandler) return;
   for (const piece of pieceBuffer.push(resampler.push(samples))) {
     micLevel = loudness(piece);
-    pieceHandler?.(piece);
+    try { pieceHandler?.(piece); } catch { /* one bad piece must not kill capture */ }
   }
 }
 function clearVad() { if (vadTimer) { clearInterval(vadTimer); vadTimer = null; } }
@@ -586,28 +589,18 @@ async function beginListeningTurn() {
   convoStatus("listening"); startInterim();
   const splitter = new SpeechSplitter();
   const turnStart = Date.now();
-  let heardSpeech = false, early = null, earlyTimer = null;
-  const cancelEarly = () => { clearTimeout(earlyTimer); earlyTimer = null; early = null; };
+  let heardSpeech = false;
   pieceHandler = (piece) => {
     if (!convo.active || convo.state !== "listening") return;
     const step = splitter.push(piece);
     if (step === "began") heardSpeech = true;
-    else if (step === "pause") {
-      // Mikuda transcribes at the 0.2 s pause to save latency.
-      // Gemini calls cost quota, so wait 0.4 s more: a breath
-      // that resumes ("goes-on") never spends an API call.
-      const snapshot = splitter.sound();
-      clearTimeout(earlyTimer);
-      earlyTimer = setTimeout(() => {
-        if (convo.state === "listening" && hasSpeech(snapshot)) {
-          early = transcribeSamples(snapshot).catch(() => null);
-        }
-      }, 400);
-    } else if (step === "goes-on") cancelEarly();
-    else if (step === "nothing") { cancelEarly(); heardSpeech = false; }
+    else if (step === "nothing") heardSpeech = false;
     else if (step === "end") {
-      clearTimeout(earlyTimer); pieceHandler = null; clearVad();
-      finishTurn(splitter.sound(), early); early = null;
+      // No Mikuda-style early transcribe at the pause: his STT is
+      // local/free, Gemini costs quota and the pause snapshot
+      // truncates soft continuations. One call, whole sentence.
+      pieceHandler = null; clearVad();
+      finishTurn(splitter.sound());
     }
   };
   clearVad();
@@ -616,7 +609,7 @@ async function beginListeningTurn() {
     if (state.settings.talkingMode && !heardSpeech &&
         Date.now() - turnStart > TALKING_IDLE_MS) {
       // Conversation over: go quiet, wake name listens again.
-      clearVad(); pieceHandler = null; cancelEarly();
+      clearVad(); pieceHandler = null;
       talking.next("idle"); stopConversation(false);
       convoStatus("quiet");
     }
@@ -632,7 +625,7 @@ async function transcribeSamples(samples) {
     mime_type: "audio/wav", language: spokenLang(state.settings.voiceLang),
   } }), 25_000, "transcribe");
 }
-async function finishTurn(samples, early = null) {
+async function finishTurn(samples) {
   if (convo.state !== "listening") return;
   const turn = ++voiceTurn;
   convo.next("speech-end"); // -> thinking
@@ -641,7 +634,7 @@ async function finishTurn(samples, early = null) {
   let text = "";
   try {
     if (!hasSpeech(samples)) throw new Error("no speech");
-    const data = (early ? await early : null) ?? await transcribeSamples(samples);
+    const data = await transcribeSamples(samples);
     text = String(data.text ?? "").trim();
     if (!text || data.mock) throw new Error("empty transcript");
   } catch {
@@ -742,15 +735,29 @@ async function respondToText(text) {
     talking.next("call-ended"); stopConversation(false); convoStatus("quiet");
   } else beginListeningTurn();
 }
+let micOpening = null; // single-flight: wake+manual races leak streams
 async function ensureMic() {
   if (micStream && micNodes) return true;
+  if (micOpening) return micOpening;
+  micOpening = openMic().finally(() => { micOpening = null; });
+  return micOpening;
+}
+async function openMic() {
   if (!navigator.mediaDevices?.getUserMedia) return false;
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: {
       echoCancellation: true, noiseSuppression: true, autoGainControl: true,
       channelCount: 1,
     } });
-  } catch { return false; }
+  } catch (err) {
+    // Say which failure: permission vs no device need different fixes.
+    setStatus(err?.name === "NotAllowedError"
+      ? (bnUi() ? "Mic permission nai — Windows Settings > Privacy > Microphone on kore mic tap koro."
+        : "Mic permission denied — allow it in Windows Settings > Privacy > Microphone, then tap mic.")
+      : (bnUi() ? "Mic paowa jacche na — mic lagiye mic tap koro."
+        : "No microphone found — plug one in, then tap mic."));
+    return false;
+  }
   unlockAudio();
   await audioCtx.resume().catch(() => {});
   resampler = new Resampler16k(audioCtx.sampleRate);
@@ -764,6 +771,12 @@ async function ensureMic() {
     node = new AudioWorkletNode(audioCtx, "guardko-mic");
     node.port.onmessage = (e) => feedCapture(e.data);
     source.connect(node);
+    // Pull graph: a worklet with no path to destination may never
+    // be rendered in WebView2/Chromium (silent deaf mic). Muted
+    // gain to destination keeps process() running, hears nothing.
+    const mute = audioCtx.createGain(); mute.gain.value = 0;
+    node.connect(mute); mute.connect(audioCtx.destination);
+    node._mute = mute;
   } catch {
     // WebView without AudioWorklet: ScriptProcessor fallback,
     // same pieces/splitter downstream.
@@ -777,6 +790,12 @@ async function ensureMic() {
     } catch { releaseMic(); return false; }
   }
   micNodes = { source, node };
+  if (audioCtx.state !== "running") {
+    // Autoplay policy: no gesture yet, worklet is frozen. The
+    // pointerdown/keydown unlock retries resume on first tap.
+    setStatus(bnUi() ? "Shunte fox-e ekbar tap koro (mic ready hocche)…"
+      : "Tap the fox once so the mic can start…");
+  }
   // Device unplugged/gone: say so instead of silent deafness.
   micStream.getAudioTracks()[0]?.addEventListener("ended", () => {
     releaseMic();
@@ -936,11 +955,44 @@ function stopWakeListener() {
 async function startWakeListener() {
   if (!state.settings.talkingMode || wakeSuppressed || convo.active ||
       state.settings.silent || wakeRec) return;
-  if (!(await ensureMic())) return startWakeWebSpeech();
+  wakeRec = { quiet: true }; // busy marker BEFORE await: no double-start race
   const gen = ++quietGen;
-  wakeRec = { quiet: true }; // busy marker
+  if (!(await ensureMic())) { if (gen === quietGen) wakeRec = null; return startWakeWebSpeech(); }
+  if (gen !== quietGen || convo.active || !state.settings.talkingMode) {
+    if (gen === quietGen) wakeRec = null;
+    return;
+  }
   convoStatus("quiet");
   const splitter = new SpeechSplitter();
+  // Keep capturing while a sentence transcribes (Mikuda queues
+  // pieces): "Sunera" + command spoken during the Gemini call
+  // must not fall on the floor. Ended sentences queue (max 2,
+  // oldest side-talk dropped) and are checked in order.
+  const queue = [];
+  let checking = false;
+  const pump = async () => {
+    if (checking) return;
+    checking = true;
+    while (queue.length) {
+      const samples = queue.shift();
+      let text = "";
+      try {
+        const data = await transcribeSamples(samples);
+        if (!data.mock) text = String(data.text ?? "").trim();
+      } catch { /* stay quiet, keep listening */ }
+      if (gen !== quietGen || convo.active || !state.settings.talkingMode) break;
+      const decision = decideQuietSegment(text, state.settings.assistantName);
+      if (!decision.wake) continue; // side-talk: discard, next queued
+      wakeRec = null; pieceHandler = null;
+      talking.next("wake");
+      pendingWakeCommand = decision.command;
+      beep(880); openDrawer();
+      setStatus(bnUi() ? "শুনছি… বলো।" : "Yes? I'm listening…");
+      startConversation();
+      break;
+    }
+    checking = false;
+  };
   pieceHandler = (piece) => {
     if (gen !== quietGen || convo.active || !state.settings.talkingMode) return;
     const step = splitter.push(piece);
@@ -948,25 +1000,9 @@ async function startWakeListener() {
     const samples = splitter.sound();
     splitter.forget();
     if (!hasSpeech(samples)) return;
-    // Pause capture while transcribing so the reply beep / room
-    // talk during the call is not queued as the next segment.
-    pieceHandler = null;
-    (async () => {
-      let text = "";
-      try {
-        const data = await transcribeSamples(samples);
-        if (!data.mock) text = String(data.text ?? "").trim();
-      } catch { /* stay quiet, keep listening */ }
-      if (gen !== quietGen || convo.active || !state.settings.talkingMode) return;
-      wakeRec = null;
-      const decision = decideQuietSegment(text, state.settings.assistantName);
-      if (!decision.wake) return startWakeListener(); // side-talk: discard
-      talking.next("wake");
-      pendingWakeCommand = decision.command;
-      beep(880); openDrawer();
-      setStatus(bnUi() ? "শুনছি… বলো।" : "Yes? I'm listening…");
-      startConversation();
-    })();
+    queue.push(samples);
+    if (queue.length > 2) queue.shift();
+    pump();
   };
 }
 /** Fallback when mic capture unavailable. */
