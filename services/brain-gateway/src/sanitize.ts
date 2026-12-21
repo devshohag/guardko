@@ -82,7 +82,9 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
   since_days: { pattern: /^\d{1,2}$/, label: "a number of days" },
   // Step 4 pc.* typed actions (validatePcParams re-checks semantics).
   mode: { pattern: /^(isolated|full_pc)$/, label: "isolated or full_pc" },
-  action: { pattern: /^(navigate|read|click|fill|type|key|scroll)$/, label: "a typed PC action" },
+  action: { pattern: /^(navigate|read|click|fill|type|key|scroll|open_app|upload_cv_downloads)$/, label: "a typed PC action" },
+  app: { pattern: /^(edge|chrome|firefox|notepad|calculator|explorer|vscode|word|excel|powerpoint)$/, label: "an allowlisted app" },
+  read_query: { pattern: /^(downloads_first_pdf)$/, label: "downloads_first_pdf" },
   x: { pattern: /^-?\d+(\.\d+)?$/, label: "a numeric x coordinate" },
   y: { pattern: /^-?\d+(\.\d+)?$/, label: "a numeric y coordinate" },
   delta_y: { pattern: /^-?\d+(\.\d+)?$/, label: "a numeric scroll delta" },

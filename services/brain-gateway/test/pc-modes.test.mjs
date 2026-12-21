@@ -16,6 +16,15 @@ test("typed actions + secret block + url guard", () => {
   assert.match(validatePcParams("pc.action", { action: "navigate", url: "file:///etc/passwd" }), /http/);
   assert.match(validatePcParams("pc.action", { action: "key", key: "ctrl+alt+Delete" }), /allowlist/);
   assert.match(validatePcParams("pc.action", { action: "click", mode: "isolated" }), /selector/);
+  // Live test: Edge / open_app + Downloads CV, full_pc only.
+  assert.equal(validatePcParams("pc.action", { action: "open_app", mode: "full_pc", app: "edge" }), null);
+  assert.match(validatePcParams("pc.action", { action: "open_app", mode: "isolated", app: "edge" }), /full_pc/);
+  assert.match(validatePcParams("pc.action", { action: "open_app", mode: "full_pc", app: "cmd" }), /app must be/);
+  assert.match(validatePcParams("pc.action", { action: "open_app", mode: "full_pc", app: "notepad", url: "https://x.com" }), /browser/);
+  assert.equal(validatePcParams("pc.read", { mode: "full_pc", read_query: "downloads_first_pdf" }), null);
+  assert.match(validatePcParams("pc.read", { mode: "isolated", read_query: "downloads_first_pdf" }), /full_pc/);
+  assert.equal(validatePcParams("pc.action", { action: "upload_cv_downloads", mode: "full_pc", element_name: "CV.pdf" }), null);
+  assert.match(validatePcParams("pc.action", { action: "upload_cv_downloads", mode: "full_pc", element_name: "../secret.pdf" }), /filename/);
 });
 test("bus: poll claim once, result resolves, desktop presence", async () => {
   const bus = new PcCommandBus();
