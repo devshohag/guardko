@@ -9,7 +9,7 @@ import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pic
 import { Conversation, SpeakDedupe, withTimeout, isEchoOfReply } from "./logic/conversation.mjs";
 import { SpeechSplitter, Resampler16k, PieceBuffer, encodeWav16, hasSpeech, trimSpoken, loudness } from "./logic/micCapture.mjs";
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
-import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel } from "./logic/assistantLoop.mjs";
+import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel, voiceFailure } from "./logic/assistantLoop.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
@@ -540,6 +540,7 @@ let wakeRec = null, wakeTimer = null, wakeSuppressed = false;
 let pendingWakeCommand = "";
 let lastReplyAt = null; // null = first turn after wake/manual (directed)
 let voiceTurn = 0; // stale async turns must not overwrite a newer turn
+let voiceFailures = 0; // consecutive failed turns: retry once, then stop (no শুনছি loop)
 let lastReplyText = ""; // echo guard: own TTS heard back != user
 let micLevel = 0; // last piece loudness (waveform/status)
 const bnUi = () => isBanglaUi(state.settings.voiceLang);
@@ -583,10 +584,24 @@ function startInterim() {
     rec.start();
   } catch { interimRec = null; }
 }
-async function beginListeningTurn() {
+/** Failed voice turn: reason stays visible (never overwritten by
+ *  the listening label), retry once, then stop the loop honestly. */
+function failVoiceTurn(kind) {
+  const decision = voiceFailure(kind, voiceFailures, state.settings.voiceLang);
+  voiceFailures++;
+  if (decision.retry && convo.active) {
+    convo.next("error"); // thinking/speaking -> listening
+    return beginListeningTurn(decision.message);
+  }
+  wakeSuppressed = true; // wake would hit the same failure forever
+  stopConversation(false);
+  setStatus(decision.message); // after stop: its quiet label must not hide the reason
+}
+async function beginListeningTurn(statusOverride = "") {
   if (!convo.active || convo.state !== "listening") return;
   state.listening = true; $("mic-btn").classList.add("listening"); render();
   convoStatus("listening"); startInterim();
+  if (statusOverride) setStatus(statusOverride);
   const splitter = new SpeechSplitter();
   const turnStart = Date.now();
   let heardSpeech = false;
@@ -606,6 +621,13 @@ async function beginListeningTurn() {
   clearVad();
   vadTimer = setInterval(() => {
     if (!convo.active || convo.state !== "listening") return clearVad();
+    // Watchdog: speech heard but sentence-end never fired (room
+    // noise keeps the splitter open / pieces stalled) must submit
+    // what we have, not sit on "শুনছি…" forever.
+    if (heardSpeech && Date.now() - turnStart > 18_000) {
+      clearVad(); pieceHandler = null;
+      return finishTurn(splitter.sound());
+    }
     if (state.settings.talkingMode && !heardSpeech &&
         Date.now() - turnStart > TALKING_IDLE_MS) {
       // Conversation over: go quiet, wake name listens again.
@@ -633,19 +655,18 @@ async function finishTurn(samples) {
   state.listening = false; render(); convoStatus("thinking");
   let text = "";
   try {
-    if (!hasSpeech(samples)) throw new Error("no speech");
+    if (!hasSpeech(samples)) { const e = new Error("no speech"); e.voiceKind = "empty"; throw e; }
     const data = await transcribeSamples(samples);
     text = String(data.text ?? "").trim();
-    if (!text || data.mock) throw new Error("empty transcript");
-  } catch {
+    if (data.mock) { const e = new Error("transcribe mock"); e.voiceKind = "mock"; throw e; }
+    if (!text) { const e = new Error("empty transcript"); e.voiceKind = "empty"; throw e; }
+  } catch (err) {
     if (!convo.active || turn !== voiceTurn) return;
-    convo.next("error"); // back to listening, call survives
-    setStatus(bnUi() ? "শুনতে পাইনি, আবার বলো…" : "Didn't catch that — say it again…");
-    return beginListeningTurn();
+    return failVoiceTurn(err?.voiceKind ?? "transcribe");
   }
   if (turn !== voiceTurn) return;
   if (isEchoOfReply(text, lastReplyText)) { // own voice via speakers
-    convo.next("error"); return beginListeningTurn();
+    return failVoiceTurn("echo");
   }
   setLive(liveTranscript.final(text));
   return respondToText(text);
@@ -680,7 +701,8 @@ async function respondToText(text) {
   const reply = await sendChat(text, { speakReply: false });
   if (!convo.active || turn !== voiceTurn) return;
   lastReplyText = reply?.text ?? "";
-  if (!reply?.text) { convo.next("error"); return beginListeningTurn(); }
+  if (!reply?.text) return failVoiceTurn("reply");
+  voiceFailures = 0; // full turn worked: transcript + brain reply
   convo.next("reply"); // -> speaking
   convoStatus("speaking"); render();
   // Barge-in, Mikuda style: while speaking, pieces still feed a
@@ -913,12 +935,21 @@ function startWebSpeechCall() {
         await speak(bnUi() ? "ঠিক আছে, চুপ থাকলাম।" : "Okay, going quiet.");
         stopConversation(false); convoStatus("quiet"); return;
       }
-      if (isEchoOfReply(submit, lastReplyText)) { convo.next("error"); armIdle(); return listen(); }
+      if (isEchoOfReply(submit, lastReplyText)) {
+        const d = voiceFailure("echo", voiceFailures++, state.settings.voiceLang);
+        if (!d.retry) { wakeSuppressed = true; stopConversation(false); setStatus(d.message); return; }
+        convo.next("error"); armIdle(); listen(); setStatus(d.message); return;
+      }
       const turn = ++voiceTurn;
       const reply = await sendChat(submit, { speakReply: false });
       if (!convo.active || turn !== voiceTurn) return;
       lastReplyText = reply?.text ?? "";
-      if (!reply?.text) { convo.next("error"); armIdle(); return listen(); }
+      if (!reply?.text) {
+        const d = voiceFailure("reply", voiceFailures++, state.settings.voiceLang);
+        if (!d.retry) { wakeSuppressed = true; stopConversation(false); setStatus(d.message); return; }
+        convo.next("error"); armIdle(); listen(); setStatus(d.message); return;
+      }
+      voiceFailures = 0;
       convo.next("reply"); convoStatus("speaking");
       await withTimeout(speak(reply.text, reply.id), 60_000, "speak").catch(() => {});
       if (!convo.active || convo.state !== "speaking" || turn !== voiceTurn) return;
