@@ -32,6 +32,7 @@ pub struct PcAction {
     #[serde(default)] pub commit_message: Option<String>,
     #[serde(default)] pub remote_url: Option<String>,
     #[serde(default)] pub branch: Option<String>,
+    #[serde(default)] pub filename: Option<String>,
 }
 #[derive(Serialize)]
 pub struct PcOutcome { pub ok: bool, pub output: serde_json::Value }
@@ -47,10 +48,10 @@ fn validate(a: &PcAction, settings_mode: &str) -> Result<(), String> {
     if a.mode == "full_pc" && settings_mode != "full_pc" {
         return Err("full PC mode is off in desktop settings".into());
     }
-    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder"].contains(&a.action.as_str()) {
+    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note"].contains(&a.action.as_str()) {
         return Err("typed action not in allowlist".into());
     }
-    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.action == "create_folder" || a.read_query.is_some())
+    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.action == "create_folder" || a.action == "open_folder" || a.action == "write_note" || a.read_query.is_some())
         && a.mode != "full_pc" {
         return Err("this action needs full PC mode (opt-in in settings)".into());
     }
@@ -98,11 +99,20 @@ fn isolated(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
         app.get_webview_window("guardko-browser").ok_or("isolated browser not open")?
     };
     let script = match a.action.as_str() {
-        "navigate" => return Ok(PcOutcome { ok: true, output: serde_json::json!({
-            "mode": "isolated", "action": "navigate", "url": url, "dispatched": true }) }),
+        "navigate" => {
+            // OS readback: window URL after navigate (may still be
+            // loading -> unverified, never claimed done).
+            let current = w.url().map(|u| u.to_string()).unwrap_or_default();
+            let verified = !current.is_empty() && current != "about:blank";
+            return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                "mode": "isolated", "action": "navigate", "url": url,
+                "current_url": current, "verified": verified,
+                "verification": "window_url_readback" }) });
+        }
         "read" => return Ok(PcOutcome { ok: true, output: serde_json::json!({
             "mode": "isolated", "url": w.url().map(|u| u.to_string()).unwrap_or_default(),
             "title": w.title().unwrap_or_default(),
+            "verified": true, "verification": "window_url_readback",
             "note": "title/url only; page text is untrusted and secret fields are never read" }) }),
         "click" => format!(
             "(()=>{{const sel={};const name={};let el=sel?document.querySelector(sel):null;\
@@ -130,7 +140,7 @@ fn isolated(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     };
     w.eval(&script).map_err(|e| e.to_string())?;
     Ok(PcOutcome { ok: true, output: serde_json::json!({
-        "mode": "isolated", "action": a.action, "dispatched": true,
+        "mode": "isolated", "action": a.action, "dispatched": true, "verified": false,
         "note": "typed action dispatched to isolated window; verify visually before risky submit" }) })
 }
 
@@ -271,13 +281,25 @@ fn open_app(a: &PcAction) -> Result<PcOutcome, String> {
         _ => return Err("app not in allowlist".into()),
     };
     let url = a.url.as_deref().filter(|u| ["edge", "chrome", "firefox"].contains(&app));
+    let folder_arg = if app == "explorer" { a.folder.as_deref() } else { None };
     let mut last_err = String::new();
     for exe in &candidates {
         let mut cmd = std::process::Command::new(exe);
         if let Some(u) = url { cmd.arg(u); }
+        if let Some(f) = folder_arg { cmd.arg(f); }
         match cmd.spawn() {
-            Ok(_) => return Ok(PcOutcome { ok: true, output: serde_json::json!({
-                "mode": "full_pc", "action": "open_app", "app": app, "opened": true }) }),
+            Ok(mut child) => {
+                // OS readback: process still running after a beat =
+                // verified. Quick exit usually means it handed off to
+                // an already-running instance -> unverified, not done.
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let running = matches!(child.try_wait(), Ok(None));
+                return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                    "mode": "full_pc", "action": "open_app", "app": app,
+                    "opened": true, "pid": child.id(), "verified": running,
+                    "verification": "process_running_readback",
+                    "url": url, "folder": folder_arg }) });
+            }
             Err(e) => last_err = e.to_string(),
         }
     }
@@ -433,17 +455,49 @@ fn create_folder(a: &PcAction) -> Result<PcOutcome, String> {
     if path.is_dir() {
         return Ok(PcOutcome { ok: true, output: serde_json::json!({
             "mode": "full_pc", "action": "create_folder", "folder": f,
-            "created": false, "already_exists": true }) });
+            "created": false, "already_exists": true, "verified": true,
+            "verification": "is_dir_readback" }) });
     }
     if path.exists() {
         return Err(format!("a file already exists at {f}; refusing to overwrite"));
     }
     std::fs::create_dir_all(&path).map_err(|e| format!("could not create {f}: {e}"))?;
+    if !path.is_dir() { return Err(format!("created {f} but readback failed")); }
     Ok(PcOutcome { ok: true, output: serde_json::json!({
         "mode": "full_pc", "action": "create_folder", "folder": f,
-        "created": true, "already_exists": false }) })
+        "created": true, "already_exists": false, "verified": true,
+        "verification": "is_dir_readback" }) })
 }
 
+/// Typed write_note: new .md/.txt file in a named folder, never
+/// overwrites (suffix -2, -3...), readback size verified. No shell.
+fn write_note(a: &PcAction) -> Result<PcOutcome, String> {
+    let dir = git_folder(a)?; // same absolute/non-system/exists checks
+    let name = a.filename.as_deref().unwrap_or("");
+    let lower = name.to_ascii_lowercase();
+    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || !(lower.ends_with(".md") || lower.ends_with(".txt")) || name.len() > 84 {
+        return Err("filename must be a plain .md/.txt name".into());
+    }
+    let text = a.text.as_deref().unwrap_or("");
+    if text.trim().is_empty() || text.len() > 20_000 {
+        return Err("write_note requires text (<=20000 chars)".into());
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap();
+    let mut path = dir.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.{ext}")); n += 1;
+        if n > 99 { return Err("too many existing note files".into()); }
+    }
+    std::fs::write(&path, text).map_err(|e| format!("could not write note: {e}"))?;
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if size != text.len() as u64 { return Err("note written but readback size mismatch".into()); }
+    Ok(PcOutcome { ok: true, output: serde_json::json!({
+        "mode": "full_pc", "action": "write_note",
+        "path": path.to_string_lossy(), "size_bytes": size,
+        "verified": true, "verification": "file_size_readback" }) })
+}
 fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     #[cfg(not(windows))]
     { let _ = (app, a); Err("full PC mode is Windows-only".into()) }
@@ -456,6 +510,14 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
         }
         if a.action == "open_app" { return open_app(a); }
         if a.action == "create_folder" { return create_folder(a); }
+        if a.action == "write_note" { return write_note(a); }
+        if a.action == "open_folder" {
+            let dir = git_folder(a)?;
+            let mut open = a.clone();
+            open.action = "open_app".into(); open.app = Some("explorer".into());
+            open.folder = Some(dir.to_string_lossy().to_string());
+            return open_app(&open);
+        }
         if a.action.starts_with("git_") || a.read_query.as_deref() == Some("git_status") {
             return git_tool(a);
         }
@@ -528,7 +590,7 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
             return Err("unsupported full-PC action".into());
         }
         Ok(PcOutcome { ok: true, output: serde_json::json!({
-            "mode": "full_pc", "action": a.action, "executed": true,
+            "mode": "full_pc", "action": a.action, "executed": true, "verified": false,
             "cursor": win::cursor().map(|(x, y)| serde_json::json!({"x": x, "y": y})) }) })
     }
 }
@@ -557,7 +619,7 @@ mod tests {
     fn act(mode: &str, action: &str) -> PcAction {
         PcAction { mode: mode.into(), action: action.into(), url: None, selector: None,
             element_name: None, text: None, key: None, x: None, y: None, delta_y: None, app: None, read_query: None,
-            folder: None, commit_message: None, remote_url: None, branch: None }
+            folder: None, commit_message: None, remote_url: None, branch: None, filename: None }
     }
     #[test]
     fn full_pc_requires_opt_in_and_secret_blocked() {

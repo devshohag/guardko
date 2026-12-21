@@ -34,7 +34,7 @@ import {
 } from "./vpsCommands.js";
 import { vpsServiceDenial } from "./vpsAllowlist.js";
 import { PersonalAssistant, personalAssistantFromEnv } from "./personalAssistant.js";
-import { PcCommandBus, validatePcParams } from "./pcCommands.js";
+import { PcCommandBus, classifyPcOutcome, validatePcParams } from "./pcCommands.js";
 
 export type { VpsCommandQueue, VpsQueuedCommand } from "./vpsCommands.js";
 
@@ -384,9 +384,12 @@ export class ConnectorRegistry {
         outcome.kind === "timeout" ? "desktop did not finish the PC action in time; check the PC before retrying" : "PC command queue full",
         null, true);
     }
+    const kind = classifyPcOutcome(outcome.result);
     return outcome.result.ok
-      ? { ok: true, tool_id: action.tool_id, source: "pc", mock: false, data: outcome.result.output ?? {} }
-      : this.#error(action, "pc", false, "pc_action_failed", outcome.result.error ?? "PC action failed", null, false);
+      ? { ok: true, tool_id: action.tool_id, source: "pc", mock: false,
+          data: { ...(outcome.result.output as Record<string, unknown> ?? {}), outcome: kind } }
+      : { ...this.#error(action, "pc", false, "pc_action_failed", outcome.result.error ?? "PC action failed", null, false),
+          data: { outcome: kind } };
   }
 
   async #executeVps(action: ActionContract): Promise<ConnectorResult> {
