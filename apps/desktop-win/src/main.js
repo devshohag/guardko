@@ -1,7 +1,7 @@
 import { DoubleEscDetector } from "./logic/doubleEsc.mjs";
 import { secondsLeft, fractionLeft } from "./logic/countdown.mjs";
 import { backoffDelay } from "./logic/backoff.mjs";
-import { ChatStore } from "./logic/chatStore.mjs";
+import { ChatStore, isNearBottom } from "./logic/chatStore.mjs";
 import { SseParser } from "./logic/sseParser.mjs";
 import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
@@ -15,7 +15,7 @@ import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus, mockBanner } from "./logic/stateMachine.mjs";
 import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
-import { attachDrag } from "./logic/drag.mjs";
+import { attachDrag, clampDrawerSize } from "./logic/drag.mjs";
 import { PcSession, normalizePcMode, validatePcCommand } from "./logic/pcModes.mjs";
 import { WIZARD_STEPS, PROVIDERS, MODEL_CHOICES, DEFAULT_MODEL, needsWizard, normalizeProvider, normalizeModelChoice, normalizeCustomModel, validateModel, resolveModel, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, classifyBrainVerify, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
 const $ = (id) => document.getElementById(id);
@@ -133,6 +133,7 @@ function render() {
     protection.level === "protected" ? "✓" : protection.level === "offline" ? "✕" : "!";
   const banner = mockBanner({ connected: state.connected, connectors: state.character.connectors });
   $("mock-banner").hidden = !banner; $("mock-banner").textContent = banner ?? "";
+  $("mock-banner").title = banner ? "Sample data — those connectors are not connected yet, so that data is not real." : "";
   const badgeCount = pending.length + state.character.offline_brief.length;
   $("badge").hidden = badgeCount === 0; $("badge").textContent = String(badgeCount);
   const bubble = $("bubble");
@@ -220,8 +221,15 @@ function updateConfirmButtons() {
   confirmRefs.approve.textContent = s.approveLabel;
   confirmRefs.dismiss.textContent = s.dismissLabel;
 }
+let lastChatCount = -1;
+function scrollChatBottom() {
+  const el = $("chat");
+  requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; }));
+}
 function renderChat() {
   const el = $("chat");
+  const stick = isNearBottom(el) || state.chat.list().length !== lastChatCount;
+  lastChatCount = state.chat.list().length;
   el.textContent = "";
   for (const m of state.chat.list()) {
     const row = document.createElement("div"); row.className = `msg-row ${m.role}`;
@@ -243,7 +251,8 @@ function renderChat() {
       ? (isBanglaUi(state.settings.voiceLang) ? "শুনছি…" : "Listening…") : "…");
     row.append(div); el.append(row);
   }
-  el.scrollTop = el.scrollHeight; }
+  el.scrollTop = el.scrollHeight;
+  if (stick) scrollChatBottom(); }
 const setStatus = (text) => { $("status-line").textContent = redact(text, state.settings.brainToken); };
 const showError = (err) => setStatus(err?.message ?? String(err));
 function brainFetch(path, opts) { return brain.fetchJson(path, opts); }
@@ -952,6 +961,7 @@ async function setMode(drawer) {
   $("drawer").hidden = !drawer; $("app").className = drawer ? "drawer" : "collapsed";
   if (invoke) await invoke("set_window_mode", { drawer }).catch(() => {});
   render();
+  if (drawer) scrollChatBottom();
 }
 const openDrawer = () => setMode(true);
 const pcSession = new PcSession();
@@ -1053,6 +1063,35 @@ attachDrag($("fox-btn"), {
 });
 attachDrag($("drawer-head"), { startDragging: startNativeDrag, windowTarget: window });
 $("collapse-btn").onclick = () => setMode(false);
+// Bottom grip: drag down/right grows the drawer window (bottom-right
+// anchored Rust-side, size persisted). Browser dev: no-op resize.
+(() => {
+  const handle = $("resize-handle"); if (!handle) return;
+  let start = null, queued = false, lastSize = null;
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    start = { x: e.clientX, y: e.clientY, w: window.innerWidth, h: window.innerHeight };
+    handle.classList.add("dragging");
+    try { handle.setPointerCapture(e.pointerId); } catch { /* window listeners */ }
+    e.preventDefault();
+  });
+  const move = (e) => {
+    if (!start || queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false; if (!start) return;
+      const size = clampDrawerSize(start.w + (e.clientX - start.x), start.h + (e.clientY - start.y));
+      lastSize = size; invoke?.("resize_drawer", { ...size, persist: false }).catch(() => {});
+    });
+  };
+  const end = () => { if (start && lastSize) invoke?.("resize_drawer", { ...lastSize, persist: true }).catch(() => {}); start = null; lastSize = null; handle.classList.remove("dragging"); scrollChatBottom(); };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+})();
+window.addEventListener("resize", () => { if (!$("drawer").hidden) scrollChatBottom(); });
 $("low-power").onchange = async (e) => {
   state.settings.lowPower = e.target.checked; applyLowPower();
   await saveSettings().catch(showError);
