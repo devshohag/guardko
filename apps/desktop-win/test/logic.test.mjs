@@ -151,8 +151,8 @@ test("chat store: server copy overwrites local same id", () => {
 
 test("voice: lang resolution, interim keeps typed text, final dedupe", () => {
   assert.equal(resolveVoiceLang("auto", "bn-BD"), "bn-BD");
-  assert.equal(resolveVoiceLang("auto", "en-GB"), "en-GB"); // universal: OS lang
-  assert.equal(resolveVoiceLang("auto", ""), "en-US");
+  assert.equal(resolveVoiceLang("auto", "en-GB"), "bn-BD"); // Bangla-first auto
+  assert.equal(resolveVoiceLang("auto", ""), "bn-BD");
   assert.equal(resolveVoiceLang("bn-BD", "en-US"), "bn-BD");
   assert.equal(normalizeVoiceLang("fr-FR"), "fr-FR");
   assert.equal(normalizeVoiceLang("xx-YY"), "auto");
@@ -748,4 +748,35 @@ test("brain reconnect: network retryable, auth not, hint after repeats", () => {
   assert.match(reconnectHint(3, "http://127.0.0.1:8787"), /npm start/);
   assert.match(CHAT_QUEUED_STATUS, /queue/);
   assert.ok(STREAM_STALL_MS > 25_000);
+});
+
+import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel } from "../src/logic/assistantLoop.mjs";
+test("bangla voice loop: wake segment, live transcript, bn-first", () => {
+  assert.equal(spokenLang("auto"), "bn-BD");
+  assert.equal(spokenLang("en-US"), "en-US");
+  assert.equal(isBanglaUi("auto"), true);
+  // Quiet: directed wake (Bangla/Banglish/custom Sunera) wakes.
+  assert.deepEqual(decideQuietSegment("সুনেরা, মেইল চেক করো", "Sunera").wake, true);
+  assert.equal(decideQuietSegment("Sunera mail check koro", "Sunera").command, "mail check koro");
+  assert.equal(decideQuietSegment("shunera hello", "Sunera").wake, true);
+  // Side-talk / background discarded, never chatted.
+  assert.equal(decideQuietSegment("ami kalke Sunera ke bolsilam jete", "Sunera").wake, false);
+  assert.equal(decideQuietSegment("bhai cha khabi naki", "Sunera").wake, false);
+  // Live draft: interim -> final -> speaking -> clear.
+  const live = new LiveTranscript();
+  assert.equal(live.view().visible, false);
+  live.listening(); assert.equal(live.view().phase, "listening");
+  live.interim("আমার মেইল"); assert.equal(live.view().text, "আমার মেইল");
+  live.final("আমার মেইল চেক করো"); assert.equal(live.view().phase, "thinking");
+  live.speaking(); assert.equal(live.view().text, "");
+  live.clear(); assert.equal(live.view().visible, false);
+  assert.match(phaseLabel("listening", "auto"), /শুনছি/);
+  assert.match(phaseLabel("quiet", "auto", "Sunera"), /Sunera/);
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /decideQuietSegment/); // cloud segment wake, not WebView-only
+  assert.match(main, /transcribeBlob/);
+  assert.match(main, /liveTranscript\.interim/);
+  assert.match(main, /spokenLang\(state\.settings\.voiceLang\)/);
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="live-bar"/);
 });

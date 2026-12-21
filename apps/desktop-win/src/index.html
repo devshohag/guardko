@@ -115,7 +115,7 @@
         <input id="talking-mode" type="checkbox" /> Talking mode (wake word)
       </label>
       <label>Assistant name <input id="assistant-name" type="text" maxlength="32" placeholder="Guardko" autocomplete="off" /></label>
-      <p class="hint" id="talking-hint">Talking mode: mic stays on and Guardko quietly listens for its name — say “Guardko” (or your name above), talk like a person, pause and it replies in your language, then goes quiet again. While quiet Guardko records/uploads nothing and makes no Brain/API call; the WebView speech engine spots the name. Say “chup” / “that's all”, or stay silent 20s, to end a chat. Mic tap still works anytime.</p>
+      <p class="hint" id="talking-hint">Talking mode: mic stays on and Guardko quietly listens for its name — say “Guardko” (or your name above), talk like a person, pause and it replies in your language, then goes quiet again. While quiet, speech segments go to your Brain only to check for the name (silence sends nothing); side-talk is discarded. Say “chup” / “that's all”, or stay silent 20s, to end a chat. Mic tap still works anytime.</p>
       <label>PC / browser mode
         <select id="pc-mode">
           <option value="isolated">Isolated browser (default, safe)</option>
@@ -133,6 +133,7 @@
       </div>
     </form>
 
+    <div id="live-bar" hidden role="status"><span class="live-dot"></span><span id="live-bar-text"></span></div>
     <div id="wave" hidden aria-hidden="true"></div>
     <form id="composer">
       <input id="chat-input" type="text" maxlength="4000" placeholder="Type or talk to Guardko..." autocomplete="off" />

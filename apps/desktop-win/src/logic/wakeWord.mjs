@@ -33,6 +33,10 @@ const DEFAULT_ALIASES = [
   "গার্ডকো", "গার্ড কো", "গার্ডক", "গার্ডকো শোনো",
 ];
 
+// Recognizer wobble for common custom names (Bangla + Banglish).
+const NAME_ALIASES = {
+  sunera: ["sunera", "shunera", "sunerah", "soonera", "সুনেরা", "সুনেরা শোনো", "সুনারা"],
+};
 export function wakeAliases(name) {
   const clean = normalizeAssistantName(name);
   const folded = foldText(clean);
@@ -40,6 +44,7 @@ export function wakeAliases(name) {
   if (folded === foldText(DEFAULT_ASSISTANT_NAME)) {
     for (const a of DEFAULT_ALIASES) set.add(foldText(a));
   }
+  for (const a of NAME_ALIASES[folded] ?? []) set.add(foldText(a));
   return [...set].filter(Boolean);
 }
 

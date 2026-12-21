@@ -8,6 +8,7 @@ import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
 import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
+import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel } from "./logic/assistantLoop.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
@@ -26,6 +27,8 @@ const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", s
   listening: false, working: false, connected: false, generation: 0,
   abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
 const escDetector = new DoubleEscDetector();
+const liveTranscript = new LiveTranscript();
+function setLive(view) { renderChat(); const bar = $("live-bar"); if (bar) { bar.hidden = !view.visible; $("live-bar-text").textContent = view.visible ? phaseLabel(view.phase, state.settings.voiceLang, state.settings.assistantName) + (view.text ? ` ${view.text}` : "") : ""; } }
 const foxView = createFoxView({ img: $("fox"), fallback: $("fox-fallback") });
 for (let i = 0; i < 36; i++) { const b = document.createElement("i");
   b.style.height = `${8 + Math.round(26 * Math.abs(Math.sin(i * 1.7)))}px`;
@@ -230,6 +233,15 @@ function renderChat() {
     div.textContent = m.text;
     row.append(div);
     el.append(row);
+  }
+  const live = liveTranscript.view();
+  if (live.visible) {
+    const row = document.createElement("div"); row.className = "msg-row user live-row";
+    const div = document.createElement("div");
+    div.className = `msg user live ${live.phase}`;
+    div.textContent = live.text || (live.phase === "listening"
+      ? (isBanglaUi(state.settings.voiceLang) ? "শুনছি…" : "Listening…") : "…");
+    row.append(div); el.append(row);
   }
   el.scrollTop = el.scrollHeight; }
 const setStatus = (text) => { $("status-line").textContent = redact(text, state.settings.brainToken); };
@@ -518,17 +530,12 @@ let wakeRec = null, wakeTimer = null, wakeSuppressed = false;
 let pendingWakeCommand = "";
 let lastReplyAt = null; // null = first turn after wake/manual (directed)
 let turnRec = null; // {rec, chunks:[{blob,at}], startedAt}
-const bnUi = () => state.settings.voiceLang === "bn-BD";
+const bnUi = () => isBanglaUi(state.settings.voiceLang);
 function convoStatus(phase) {
-  const bn = bnUi();
-  setStatus({
-    listening: bn ? "🎙 শুনছি… বলো, থামলেই পাঠিয়ে দেব। Tap mic = call end."
-      : "🎙 Listening… just talk, pause and I'll reply. Tap mic to end call.",
-    thinking: bn ? "ভাবছি…" : "Thinking…",
-    speaking: bn ? "বলছি… মাঝখানে বললেই থামব।" : "Speaking… talk to interrupt me.",
-    quiet: bn ? `👂 চুপ আছি — “${state.settings.assistantName}” বলে ডাকলেই শুনব।`
-      : `👂 Quiet — say “${state.settings.assistantName}” and I'll listen.`,
-  }[phase] ?? phase);
+  setStatus(phaseLabel(phase, state.settings.voiceLang, state.settings.assistantName));
+  if (phase === "listening") setLive(liveTranscript.listening());
+  else if (phase === "speaking") setLive(liveTranscript.speaking());
+  else if (phase === "quiet") setLive(liveTranscript.clear());
 }
 function micRms() {
   if (!analyser) return 0;
@@ -554,10 +561,35 @@ function stopRecorder(holder) {
 }
 function clearVad() { if (vadTimer) { clearInterval(vadTimer); vadTimer = null; } }
 
+let interimRec = null;
+function stopInterim() {
+  if (interimRec) { const r = interimRec; interimRec = null;
+    r.onresult = r.onend = r.onerror = null; try { r.stop(); } catch { /* noop */ } }
+}
+/** Live interim words in chat while speaking (Google-Assistant
+ *  style). Best-effort: WebView may lack the engine — the cloud
+ *  final transcript still lands in chat either way. */
+function startInterim() {
+  stopInterim();
+  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  if (!Recognition) return;
+  try {
+    const rec = new Recognition(); interimRec = rec;
+    rec.lang = spokenLang(state.settings.voiceLang);
+    rec.interimResults = true; rec.continuous = true;
+    rec.onresult = (e) => {
+      const text = [...e.results].map((r) => r[0].transcript).join("").trim();
+      if (text && convo.state === "listening") setLive(liveTranscript.interim(text));
+    };
+    rec.onerror = () => stopInterim();
+    rec.onend = () => { if (interimRec === rec) interimRec = null; };
+    rec.start();
+  } catch { interimRec = null; }
+}
 async function beginListeningTurn(existing = null) {
   if (!convo.active || convo.state !== "listening") return;
   state.listening = true; $("mic-btn").classList.add("listening"); render();
-  convoStatus("listening");
+  convoStatus("listening"); startInterim();
   turnRec = existing ?? startRecorder();
   const vad = new VadDetector({ silenceMs: 1600, minSpeechMs: 450 });
   if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 400; vad.lastVoiceAt = Date.now(); }
@@ -578,9 +610,16 @@ async function beginListeningTurn(existing = null) {
     }
   }, 50);
 }
+async function transcribeBlob(blob) {
+  return brain.fetchJson("/v1/transcribe", { method: "POST", body: {
+    audio_base64: await blobToBase64(blob),
+    mime_type: blob.type, language: spokenLang(state.settings.voiceLang),
+  } });
+}
 async function finishTurn() {
   if (convo.state !== "listening") return;
   convo.next("speech-end"); // -> thinking
+  stopInterim();
   state.listening = false; render(); convoStatus("thinking");
   const holder = await stopRecorder(turnRec); turnRec = null;
   if (!convo.active) return;
@@ -589,10 +628,7 @@ async function finishTurn() {
   let text = "";
   try {
     if (blob.size < 1200) throw new Error("too short");
-    const data = await brain.fetchJson("/v1/transcribe", { method: "POST", body: {
-      audio_base64: await blobToBase64(blob),
-      mime_type: blob.type, language: state.settings.voiceLang,
-    } });
+    const data = await transcribeBlob(blob);
     text = String(data.text ?? "").trim();
     if (!text || data.mock) throw new Error("empty transcript");
   } catch {
@@ -601,6 +637,7 @@ async function finishTurn() {
     setStatus(bnUi() ? "শুনতে পাইনি, আবার বলো…" : "Didn't catch that — say it again…");
     return beginListeningTurn();
   }
+  setLive(liveTranscript.final(text));
   return respondToText(text);
 }
 /** One spoken turn: chat -> spoken reply -> listen again.
@@ -611,7 +648,7 @@ async function respondToText(text) {
     // silently and go back to quiet wake listening.
     const cls = classifyDirectedSpeech(text, state.settings.assistantName, {
       phase: "listening",
-      msSinceReply: lastReplyAt === null ? null : Date.now() - lastReplyAt,
+      msSinceReply: lastReplyAt === null ? null : Date.now() - lastReplyAt, followupMs: 30_000,
     });
     if (!cls.directed && !isStopPhrase(text, state.settings.assistantName)) {
       talking.next("idle"); stopConversation(false); convoStatus("quiet");
@@ -663,21 +700,28 @@ async function respondToText(text) {
     talking.next("call-ended"); stopConversation(false); convoStatus("quiet");
   } else beginListeningTurn();
 }
-async function startConversation() {
-  unlockAudio(); stopWakeListener(); lastReplyAt = null;
-  if (talking.quiet) talking.next("manual");
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-    return startWebSpeechCall();
-  }
+async function ensureMic() {
+  if (micStream && analyser) return true;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return false;
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: {
       echoCancellation: true, noiseSuppression: true, autoGainControl: true,
     } });
-  } catch { return startWebSpeechCall(); }
+  } catch { return false; }
   unlockAudio();
   const source = audioCtx.createMediaStreamSource(micStream);
   analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
   source.connect(analyser);
+  return true;
+}
+function releaseMic() {
+  micStream?.getTracks().forEach((t) => t.stop());
+  micStream = null; analyser = null;
+}
+async function startConversation() {
+  unlockAudio(); stopWakeListener(); lastReplyAt = null;
+  if (talking.quiet) talking.next("manual");
+  if (!(await ensureMic())) return startWebSpeechCall();
   convo.next("start");
   openDrawer();
   const cmd = pendingWakeCommand; pendingWakeCommand = "";
@@ -693,7 +737,9 @@ function stopConversation(note = true) {
   clearVad(); stopSpeaking();
   if (turnRec) { stopRecorder(turnRec); turnRec = null; }
   state.recognition?.stop(); state.recognition = null;
-  micStream?.getTracks().forEach((t) => t.stop()); micStream = null; analyser = null;
+  stopInterim();
+  if (!state.settings.talkingMode || wakeSuppressed) releaseMic();
+  setLive(liveTranscript.clear());
   state.listening = false; $("mic-btn").classList.remove("listening"); render();
   if (talking.talking) talking.next("call-ended");
   if (note && !state.settings.talkingMode)
@@ -788,34 +834,87 @@ function startWebSpeechCall() {
 // recording, no upload by Guardko, no Brain/API cost while quiet.
 // Honest limit: not a neural on-device model; if the WebView has
 // no speech engine, talking mode says so instead of faking it.
+let quietGen = 0;
 function stopWakeListener() {
+  quietGen++;
   clearTimeout(wakeTimer); wakeTimer = null;
   if (wakeRec) { const r = wakeRec; wakeRec = null;
     r.onresult = r.onend = r.onerror = null; try { r.stop(); } catch { /* noop */ } }
 }
-function startWakeListener() {
+/** Quiet wake listening, Google-Assistant style but cloud-backed
+ *  (Mikuda pattern: wake name -> STT -> chat -> voice; Mikuda uses
+ *  local Whisper/Sarvam, Guardko locked plan = cloud, zero PC load).
+ *  WebView2 often has NO SpeechRecognition, so the old transcript
+ *  spotting silently never woke. Now: mic VAD cuts a speech
+ *  segment, Brain transcribes it (bn-BD hint), only a directed
+ *  wake name starts the conversation; side-talk is discarded.
+ *  Honest cost/privacy: speech segments while talking mode is on
+ *  go to your Brain for transcription; silence sends nothing. */
+async function startWakeListener() {
   if (!state.settings.talkingMode || wakeSuppressed || convo.active ||
       state.settings.silent || wakeRec) return;
+  if (!(await ensureMic())) return startWakeWebSpeech();
+  const gen = ++quietGen;
+  wakeRec = { quiet: true }; // busy marker
+  convoStatus("quiet");
+  const vad = new VadDetector({ silenceMs: 900, minSpeechMs: 350 });
+  let holder = startRecorder();
+  let heard = false;
+  const segStart = Date.now();
+  clearVad();
+  vadTimer = setInterval(async () => {
+    if (gen !== quietGen || convo.active || !state.settings.talkingMode) {
+      clearVad(); if (wakeRec?.quiet) wakeRec = null; return;
+    }
+    const ev = vad.push(micRms(), Date.now());
+    if (ev === "speech-start") heard = true;
+    const tooLong = Date.now() - segStart > 15_000;
+    if (ev !== "speech-end" && !tooLong) return;
+    clearVad();
+    const done = await stopRecorder(holder); holder = null;
+    if (gen !== quietGen || convo.active) { if (wakeRec?.quiet) wakeRec = null; return; }
+    wakeRec = null;
+    if (!heard) return startWakeListener();
+    const blob = new Blob(done.chunks.map((c) => c.blob),
+      { type: done.rec.mimeType || "audio/webm" });
+    let text = "";
+    try {
+      if (blob.size < 1200) throw new Error("too short");
+      const data = await transcribeBlob(blob);
+      if (!data.mock) text = String(data.text ?? "").trim();
+    } catch { /* stay quiet, keep listening */ }
+    if (gen !== quietGen || convo.active || !state.settings.talkingMode) return;
+    const decision = decideQuietSegment(text, state.settings.assistantName);
+    if (!decision.wake) return startWakeListener(); // side-talk: discard
+    talking.next("wake");
+    pendingWakeCommand = decision.command;
+    beep(880); openDrawer();
+    setStatus(bnUi() ? "শুনছি… বলো।" : "Yes? I'm listening…");
+    startConversation();
+  }, 50);
+}
+/** Fallback when mic stream/MediaRecorder unavailable. */
+function startWakeWebSpeech() {
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
   if (!Recognition) {
-    setStatus(`Talking mode: this WebView has no speech engine, so “${state.settings.assistantName}” wake word can't listen. Tap mic to talk.`);
+    setStatus(bnUi()
+      ? "Mic paowa jacche na — mic permission diye mic tap koro."
+      : "Mic unavailable — allow the mic, then tap mic to talk.");
     return;
   }
   const rec = new Recognition();
   wakeRec = rec;
-  rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+  rec.lang = spokenLang(state.settings.voiceLang);
   rec.interimResults = true; rec.continuous = true;
   rec.onresult = (e) => {
     for (const r of e.results) {
       const hit = matchWakeWord(r[0].transcript, state.settings.assistantName);
-      if (!hit.matched || !hit.directed) continue; // side-talk: ignore
-      // Interim name+words would truncate the command; wait for
-      // the final. Interim exact name wakes instantly to listen.
+      if (!hit.matched || !hit.directed) continue;
       if (!r.isFinal && hit.command) continue;
       talking.next("wake");
       pendingWakeCommand = hit.command;
       stopWakeListener(); beep(880); openDrawer();
-      setStatus(bnUi() ? `শুনছি… বলো।` : `Yes? I'm listening…`);
+      setStatus(bnUi() ? "শুনছি… বলো।" : "Yes? I'm listening…");
       startConversation();
       return;
     }
@@ -825,7 +924,6 @@ function startWakeListener() {
       wakeSuppressed = true; stopWakeListener();
       setStatus("Talking mode: mic permission denied — allow the mic, then tap the fox/mic once.");
     }
-    // no-speech/network/aborted: onend restarts quietly.
   };
   rec.onend = () => {
     if (wakeRec === rec) wakeRec = null;
@@ -839,7 +937,9 @@ function startWakeListener() {
 function syncTalkingMode() {
   applyAssistantName();
   if (!state.settings.talkingMode) {
-    talking.next("disable"); stopWakeListener(); return;
+    talking.next("disable"); stopWakeListener();
+    if (!convo.active) releaseMic();
+    return;
   }
   if (state.settings.silent) {
     setStatus("Talking mode is on but Silent Mode blocks voice — turn Silent off to talk.");
