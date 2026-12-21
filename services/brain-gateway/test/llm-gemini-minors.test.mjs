@@ -125,7 +125,7 @@ describe("gemini llm minors (review fixes)", () => {
         history: [], message: "hi",
         executeTool: async () => { executed++; return { decision: "ALLOW" }; },
       });
-      assert.match(reply.text, /couldn't connect to the brain/);
+      assert.match(reply.text, /AI model failed/);
       assert.match(reply.error, pattern);
       assert.equal(reply.tool_calls.length, 0);
       assert.equal(executed, 0);

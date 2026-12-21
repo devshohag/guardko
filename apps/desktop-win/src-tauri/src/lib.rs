@@ -74,9 +74,9 @@ struct Settings {
 }
 fn default_pc_mode() -> String { "isolated".into() }
 fn default_provider() -> String { "gemini".into() }
-fn default_model_choice() -> String { "gemini-helium".into() }
+fn default_model_choice() -> String { "gemini-3.5-flash-lite".into() }
 fn normalize_model_choice(raw: &str) -> String {
-    match raw { "gemini-helium" | "gemini-3.5-flash-lite" | "custom" => raw.into(),
+    match raw { "gemini-3.5-flash-lite" | "custom" => raw.into(),
         _ => default_model_choice() }
 }
 fn normalize_custom_model(raw: &str) -> String { raw.trim().chars().take(128).collect() }
@@ -269,6 +269,32 @@ fn validate_brain_url(raw: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{authority}{normalized_path}"))
 }
 
+
+fn parse_env_token(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim().trim_start_matches("export ").trim();
+        if let Some(v) = line.strip_prefix("BRAIN_API_TOKEN=") {
+            let t = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if t.len() >= 16 && !t.contains(char::is_whitespace) { return Some(t.into()); }
+        }
+    }
+    None
+}
+fn discover_local_brain_token() -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("GUARDKO_HOME") { candidates.push(PathBuf::from(home).join(".env")); }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..8 { if let Some(d) = dir { candidates.push(d.join(".env")); dir = d.parent().map(|p| p.to_path_buf()); } }
+    }
+    candidates.push(PathBuf::from(r"D:\guardko\.env"));
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        candidates.push(PathBuf::from(&profile).join("guardko").join(".env"));
+        candidates.push(PathBuf::from(profile).join("Documents").join("guardko").join(".env"));
+    }
+    candidates.into_iter().find_map(|p| fs::read_to_string(p).ok().and_then(|r| parse_env_token(&r)))
+}
+
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Settings {
     let Ok(path) = settings_path(&app) else {
@@ -296,6 +322,10 @@ fn get_settings(app: AppHandle) -> Settings {
     settings.model_choice = normalize_model_choice(&settings.model_choice);
     settings.custom_model = normalize_custom_model(&settings.custom_model);
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
+    // Auto local token: loopback Brain + local .env, no paste needed.
+    if settings.settings_error.is_none() && validate_brain_url(&settings.brain_url).map(|u| u.contains("127.0.0.1") || u.contains("localhost")).unwrap_or(false) {
+        if let Some(token) = discover_local_brain_token() { settings.brain_token = token; }
+    }
     settings
 }
 
@@ -315,7 +345,7 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
         return Err("provider must be gemini, claude, openai, groq, or deepseek".into());
     }
     if normalize_model_choice(&settings.model_choice) != settings.model_choice {
-        return Err("model must be gemini-helium, gemini-3.5-flash-lite, or custom".into());
+        return Err("model must be gemini-3.5-flash-lite or custom".into());
     }
     settings.custom_model = normalize_custom_model(&settings.custom_model);
     if settings.model_choice == "custom" && !valid_custom_model(&settings.custom_model) {
@@ -648,10 +678,12 @@ mod tests {
         assert_eq!(normalize_provider("groq"), "groq");
         assert_eq!(normalize_provider("ollama"), "gemini");
         assert_eq!(normalize_provider(""), "gemini");
-        assert_eq!(d.model_choice, "gemini-helium");
-        assert_eq!(old.model_choice, "gemini-helium");
+        assert_eq!(d.model_choice, "gemini-3.5-flash-lite");
+        assert_eq!(old.model_choice, "gemini-3.5-flash-lite");
         assert_eq!(normalize_model_choice("custom"), "custom");
-        assert_eq!(normalize_model_choice("unknown"), "gemini-helium");
+        assert_eq!(normalize_model_choice("unknown"), "gemini-3.5-flash-lite");
+        assert_eq!(normalize_model_choice("gemini-helium"), "gemini-3.5-flash-lite");
+        assert_eq!(parse_env_token("BRAIN_API_TOKEN=\"abcdefghijklmnop\"").unwrap(), "abcdefghijklmnop");
         assert!(valid_custom_model("my-model"));
         assert!(!valid_custom_model("bad model!"));
     }

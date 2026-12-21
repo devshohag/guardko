@@ -589,12 +589,12 @@ test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   assert.equal(w.validateApiKey("claude", "sk-ant-" + "x".repeat(20)).ok, true);
   assert.equal(w.validateKellaKey("").skipped, true);
   assert.equal(w.validateMail("bad").ok, false);
-  assert.equal(w.DEFAULT_MODEL, "gemini-helium");
-  assert.deepEqual(w.MODEL_CHOICES.map((m) => m.id), ["gemini-helium", "gemini-3.5-flash-lite", "custom"]);
+  assert.equal(w.DEFAULT_MODEL, "gemini-3.5-flash-lite");
+  assert.deepEqual(w.MODEL_CHOICES.map((m) => m.id), ["gemini-3.5-flash-lite", "gemini-helium", "custom"]);
   assert.equal(w.resolveModel("gemini-3.5-flash-lite", ""), "gemini-3.5-flash-lite");
   assert.equal(w.resolveModel("custom", " my-model "), "my-model");
   assert.equal(w.validateModel("custom", "bad model!").ok, false);
-  assert.equal(w.normalizeModelChoice("unknown"), "gemini-helium");
+  assert.equal(w.normalizeModelChoice("unknown"), "gemini-3.5-flash-lite");
   const saved = w.wizardSettings({ voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", modelChoice:"custom", customModel:" my-model ", apiKey:"SECRET", kellaKey:"SECRET2" });
   assert.deepEqual(saved, { voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", modelChoice:"custom", customModel:"my-model", wizardDone:true });
   assert.ok(!JSON.stringify(saved).includes("SECRET"));
