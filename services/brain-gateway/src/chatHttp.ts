@@ -145,6 +145,32 @@ const CV_NEGATION = /\b(na|no|nope|thak|lagbe na|korbo na|koro na|don't|do not|s
 const CV_CONSENT = /^(yes|yeah|yep|ok|okay|ha|hya|hmm|thik ache|upload koro|upload koren|upload korechi|upload kore dau|koro|koren|check koro|dekho|হ্যাঁ|ঠিক আছে|আপলোড করো|করো)[\s!.]*$/i;
 const CV_UPLOAD_INTENT =
   /(\b(cv|resume)\b|সিভি)[\s\S]{0,60}\b(upload|check|standard|dekho|dekh|pathao|nau|নাও)\b|\b(upload|check)\b[\s\S]{0,40}(\b(cv|resume)\b|সিভি)|downloads?[\s\S]{0,40}\b(cv|resume|pdf|upload)\b/i;
+/** Accept/status asks ("accept korlam", "2 bar confirm korchi",
+ *  "folder hoiche?") are deterministic state reads — the model
+ *  invented a second security validation / repeat Confirm card and
+ *  HTTP 503'd on them live. Zero API, exact pending/outcome truth.
+ *  Chat accept is NOT approval: the Confirm card tap still gates. */
+const STATUS_ASK = /(folder|confirm|accept|kaj|action)[\s\S]{0,40}(hoiche|hoise|holo|done|status|ki obostha|koto bar|2 bar|duibar)|^(ki obostha|status ki|hoiche\??|done\??)$/i;
+export function isAcceptOrStatusAsk(message: string): boolean {
+  const m = message.trim();
+  if (m.length > 80) return false;
+  if (/\b(accept|confirm)\b[\s\S]{0,30}\b(korlam|korchi|korechi|done)\b/i.test(m)) return true;
+  if (STATUS_ASK.test(m)) return true;
+  return /^(accept korlam|confirm korchi|2 bar confirm korchi|duibar confirm korchi)[\s!.]*$/i.test(m);
+}
+export function acceptStatusReply(state: BrainState): string {
+  const pending = state.listPendingRecords();
+  const outcome = state.lastActionOutcome();
+  if (pending.length) {
+    return `একটা Confirm card-ই আছে: ${pending[0]!.approval.summary}। Card-এ একবার Confirm tap করলেই হবে — chat-এ accept বললে approval হয় না, আর দ্বিতীয় card/security validation নাই।`;
+  }
+  if (outcome) {
+    return outcome.success
+      ? `হইছে — ${outcome.summary}। আবার Confirm লাগবে না।`
+      : `হয় নাই — ${outcome.summary}। কারণ: ${outcome.detail || "execution failed"}। আবার চাইলে নতুন করে বলো, একটা Confirm card আসবে।`;
+  }
+  return "এখন কোনো pending Confirm card নাই, আর শেষ action-এর record-ও নাই। কাজটা আবার বললে একটা Confirm card দেব।";
+}
 export function isCvConsent(message: string): boolean {
   return !CV_NEGATION.test(message) && CV_CONSENT.test(message.trim());
 }
@@ -215,6 +241,17 @@ export function createChatHandler(
     const history = deps.state.chatHistory(50);
     const userMessage = deps.state.addChat("user", message);
     const nowMs = deps.now?.() ?? Date.now();
+    if (isAcceptOrStatusAsk(message)) {
+      const text = acceptStatusReply(deps.state);
+      const reply = deps.state.addChat("assistant", text);
+      deps.bus.publish("chat", { user: userMessage, reply });
+      return finish(201, {
+        message: userMessage, reply,
+        llm: { mock: false, tier: "local", api_calls: 0, tool_calls: [] },
+        character: deps.state.characterState(),
+        ...deps.persistErrorField(),
+      });
+    }
     const rememberedCv = lastDownloadsCv &&
       nowMs - lastDownloadsCv.at < CV_CONSENT_TTL_MS ? lastDownloadsCv.filename : null;
     if ((rememberedCv && isCvConsent(message)) || isCvUploadIntent(message)) {
