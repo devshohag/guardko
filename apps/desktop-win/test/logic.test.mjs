@@ -267,10 +267,18 @@ test("fox view: sprite shows img, missing sprite shows SVG fallback", async () =
   assert.equal(img2.hidden, true); assert.equal(fallback2.hidden, false);
 });
 
-test("phase 1.8 task3: idle static, low-power/reduced-motion, Ctrl+Alt+Esc", () => {
+test("phase 1.8 task3: idle base static + blink/ear frames, low-power/reduced-motion, Ctrl+Alt+Esc", () => {
   const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  assert.match(css, /\[data-mood="idle"\][^{]*\{ animation: none; \}/);
-  assert.doesNotMatch(css, /\[data-mood="idle"\][^{]*infinite/);
+  // Base idle sprite stays static; only the two opacity-only life
+  // frames (blink + ear twitch, 8s cycle) animate, idle mood only.
+  assert.match(css, /\[data-mood="idle"\] #fox[^{]*\{ animation: none; \}/);
+  assert.match(css, /@keyframes foxBlink/);
+  assert.match(css, /@keyframes foxEarTwitch/);
+  assert.match(css, /@keyframes foxEarHalf/);
+  assert.match(css, /\[data-mood="idle"\] \.fox-blink\{animation:foxBlink 8s/);
+  assert.match(css, /\[data-mood="idle"\] \.fox-ear-half\{animation:foxEarHalf 8s/);
+  assert.match(css, /\[data-mood="idle"\] \.fox-ear\{animation:foxEarTwitch 8s/);
+  assert.doesNotMatch(css, /\[data-mood="(listening|working|asking|alert)"\] \.fox-(blink|ear)/);
   assert.match(css, /data-low-power="true"/);
   assert.match(css, /prefers-reduced-motion: reduce/);
   const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
@@ -280,14 +288,23 @@ test("phase 1.8 task3: idle static, low-power/reduced-motion, Ctrl+Alt+Esc", () 
   const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
   assert.match(rust, /Modifiers::CONTROL \| Modifiers::ALT\), Code::Escape/);
   assert.doesNotMatch(rust, /Shortcut::new\(None, Code::Escape\)/);
+  // Binaries are not committed (text-only push); .b64 mirrors are the source
+  // of truth and must decode to real image magic. Decoded file may also exist.
+  const magic = { png: [0x89, 0x50, 0x4e, 0x47], webp: [0x52, 0x49, 0x46, 0x46], ico: [0, 0, 1, 0] };
+  const checkB64 = (rel, ext) => {
+    const b64 = readFileSync(new URL(`${rel}.b64`, import.meta.url), "utf8").replace(/\s/g, "");
+    const buf = Buffer.from(b64, "base64");
+    assert.ok(buf.length > 100, `${rel}.b64 too small`);
+    assert.deepEqual([...buf.subarray(0, 4)], magic[ext], `${rel}.b64 magic`);
+  };
   for (const mood of ["idle", "listening", "working", "asking", "alert"]) {
-    for (const ext of ["webp", "png"]) {
-      assert.equal(existsSync(new URL(`../src/assets/fox/${mood}.${ext}`, import.meta.url)), true, `${mood}.${ext}`);
-      assert.equal(existsSync(new URL(`../src/assets/fox/${mood}.${ext}.b64`, import.meta.url)), true, `${mood}.${ext}.b64`);
-    }
+    for (const ext of ["webp", "png"]) checkB64(`../src/assets/fox/${mood}.${ext}`, ext);
   }
-  assert.equal(existsSync(new URL("../src-tauri/icons/icon.png", import.meta.url)), true);
-  assert.equal(existsSync(new URL("../src-tauri/icons/icon.ico", import.meta.url)), true);
+  for (const frame of ["idle-blink", "idle-ear-half", "idle-ear"]) {
+    for (const ext of ["webp", "png"]) checkB64(`../src/assets/fox/${frame}.${ext}`, ext);
+  }
+  checkB64("../src-tauri/icons/icon.png", "png");
+  checkB64("../src-tauri/icons/icon.ico", "ico");
 });
 
 import { normalizeConnectors, protectionStatus } from "../src/logic/stateMachine.mjs";

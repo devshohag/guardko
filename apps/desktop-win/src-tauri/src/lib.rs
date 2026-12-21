@@ -1,5 +1,5 @@
 //! Guardko Corner Companion (Tauri v2).
-//! Single expandable window: 96x96 fox docked bottom-right, expands to
+//! Single expandable window: 184x184 fox docked bottom-right, expands to
 //! 380x560 drawer. Rust owns: window placement, global shortcuts
 //! (Ctrl+Space, Ctrl+Alt+Esc), tray, settings file. JS owns Brain sync/UI.
 //! The Brain token lives only in the app-data settings file (per-user
@@ -130,11 +130,11 @@ impl Default for Settings {
 
 impl Settings {
     /// Bottom-right anchor, migrating the legacy collapsed top-left
-    /// (96x96 fox) when no anchor has been written yet.
+    /// (160x160 fox) when no anchor has been written yet.
     fn anchor(&self) -> Option<(f64, f64)> {
         self.window_anchor_x
             .zip(self.window_anchor_y)
-            .or_else(|| self.window_x.zip(self.window_y).map(|(x, y)| (x + 96.0, y + 96.0)))
+            .or_else(|| self.window_x.zip(self.window_y).map(|(x, y)| (x + 160.0, y + 160.0)))
     }
 }
 
@@ -441,12 +441,12 @@ fn dock(window: &WebviewWindow, drawer: bool, corner: bool) {
     // window the user dragged stays where they put it instead of
     // snapping back to the corner on every open/close.
     let monitor = window.primary_monitor().ok().flatten();
-    let (mut w, mut h): (f64, f64) = if drawer { (380.0, 560.0) } else { (96.0, 96.0) };
+    let (mut w, mut h): (f64, f64) = if drawer { (380.0, 560.0) } else { (184.0, 184.0) };
     if let Some(m) = &monitor {
         let scale = m.scale_factor();
         let size = m.size().to_logical::<f64>(scale);
-        w = w.min((size.width - 24.0).max(96.0));
-        h = h.min((size.height - 80.0).max(96.0));
+        w = w.min((size.width - 24.0).max(184.0));
+        h = h.min((size.height - 80.0).max(184.0));
     }
     // Current bottom-right anchor (logical), if readable.
     let saved = if corner {
@@ -564,7 +564,7 @@ pub fn run() {
                         let size = win
                             .outer_size()
                             .map(|s| s.to_logical::<f64>(scale))
-                            .unwrap_or(LogicalSize::new(96.0, 96.0));
+                            .unwrap_or(LogicalSize::new(184.0, 184.0));
                         let anchor = anchor_from((logical.x, logical.y), (size.width, size.height));
                         schedule_anchor_persist(win.app_handle().clone(), anchor);
                     }
@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(s.anchor(), None);
         s.window_x = Some(100.0);
         s.window_y = Some(200.0);
-        assert_eq!(s.anchor(), Some((196.0, 296.0))); // +96 collapsed fox
+        assert_eq!(s.anchor(), Some((260.0, 360.0))); // +160 collapsed fox
         s.window_anchor_x = Some(500.0);
         s.window_anchor_y = Some(600.0);
         assert_eq!(s.anchor(), Some((500.0, 600.0))); // anchor wins
