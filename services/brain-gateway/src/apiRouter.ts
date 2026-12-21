@@ -227,6 +227,26 @@ export function parseOpenGmailIntent(
   }
   return null;
 }
+export function parseOpenBrowserIntent(message: string): { app: string } | null {
+  const m = message.trim();
+  if (m.length > 120 || MAIL_WORD.test(m)) return null;
+  if (!BROWSER_WORD.test(m) || !OPEN_WORD.test(m)) return null;
+  return { app: /\bchrome\b/i.test(m) ? "chrome" : /\bfirefox\b/i.test(m) ? "firefox" : "edge" };
+}
+export function parseReportIntent(message: string): boolean {
+  const m = message.trim();
+  return m.length <= 120 && /(\breport\b|রিপোর্ট)/i.test(m) &&
+    /(\b(dau|dao|de|dekhao|show|give|daily|ajker|today)\b|দাও|দেখাও|আজকের)/i.test(m);
+}
+export function parseJobsIntent(message: string): { query: string } | null {
+  const m = message.trim();
+  if (m.length > 200) return null;
+  if (!/(\b(linkedin|jobs?|chakri)\b|লিংকডইন|চাকরি)/i.test(m)) return null;
+  if (!/(\b(search|find|khujo|koro|note|summary)\b|খুঁজ|নোট)/i.test(m)) return null;
+  const query = m.replace(/linkedin|jobs?|search|find|summary|note|koro|kore|khujo|theke|ekta|amar|jonno|please|dau|dao/gi, " ")
+    .replace(/\s+/g, " ").trim();
+  return { query };
+}
 const BIG_PATTERN =
   /\b(big model|deep think|boro model|complex|architecture|debug|analy[sz]e|compare|plan koro)\b/i;
 
@@ -334,6 +354,11 @@ export class ApiRouter {
     // Tier 0 open-Gmail: deterministic tool call, never a refusal.
     const gmail = parseOpenGmailIntent(message, input.history);
     if (gmail) return this.#openGmail(message, gmail, input.executeTool);
+    const browser = parseOpenBrowserIntent(message);
+    if (browser) return this.#openBrowser(message, browser.app, input.executeTool);
+    if (parseReportIntent(message)) return this.#report(message, input.executeTool);
+    const jobs = parseJobsIntent(message);
+    if (jobs) return this.#jobs(message, jobs.query, input.executeTool);
     // Tier 0: deterministic local commands, zero API cost, gate-executed.
     const local = await this.#localCommand(message, input.executeTool);
     if (local) return local;
@@ -407,6 +432,52 @@ export class ApiRouter {
     };
   }
 
+  async #openBrowser(message: string, app: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
+    const response = await executeTool("pc.action", { action: "open_app", mode: "full_pc", app });
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const needs = response.needs_approval === true || decision === "NEEDS_APPROVAL";
+    const failed = !needs && (response.success === false || response.executed === false);
+    const name = app === "edge" ? "Edge" : app === "chrome" ? "Chrome" : "Firefox";
+    return { text: needs ? `Confirm card-e tap koro, ${name} khulbe।`
+      : failed ? `${name} khulte parlam na — Full PC mode on ache kina dekho।`
+      : `${name} khule diyechi।`,
+      mock: false, tool_calls: [{ tool_id: "pc.action", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
+  }
+  async #report(message: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
+    const response = await executeTool("assistant.daily_report", {});
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const data = (response.data ?? response.result ?? {}) as Record<string, unknown>;
+    const inner = (data.data ?? data) as Record<string, unknown>;
+    const report = typeof inner.report === "string" ? inner.report : "";
+    const mock = response.mock === true || data.mock === true;
+    return { text: report ? (mock ? `MOCK/DEMO report — live data na:\n${report}` : report)
+      : "Report banate parlam na — Brain/connector check koro।",
+      mock, tool_calls: [{ tool_id: "assistant.daily_report", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
+  }
+  async #jobs(message: string, queryIn: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
+    let query = queryIn;
+    if (!query) {
+      const cv = await executeTool("cv.profile", {});
+      const data = (cv.data ?? cv.result ?? {}) as Record<string, any>;
+      const skills = data.data?.profile?.skills ?? data.profile?.skills ?? [];
+      query = Array.isArray(skills) && skills.length ? skills.slice(0, 2).join(" ") : "software developer";
+    }
+    const response = await executeTool("jobs.search", { query });
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const data = (response.data ?? response.result ?? {}) as Record<string, any>;
+    const inner = data.data ?? data;
+    const jobs = Array.isArray(inner.jobs) ? inner.jobs : [];
+    const mock = response.mock === true || data.mock === true;
+    const lines = jobs.slice(0, 5).map((j: any, i: number) => `${i + 1}. ${j.title} — ${j.company} ${j.url}`);
+    return { text: [mock ? "MOCK/DEMO — live job fetch hoy nai।" :
+      `Public remote jobs + LinkedIn search link (no LinkedIn login, no scraping) — ${query}:`,
+      ...lines, inner.linkedin_search_url ? `LinkedIn: ${inner.linkedin_search_url}` : "",
+      inner.note_path ? `Note: ${inner.note_path}` : ""].filter(Boolean).join("\n"),
+      mock, tool_calls: [{ tool_id: "jobs.search", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
+  }
   async #localCommand(
     message: string, executeTool: LlmToolExecutor,
   ): Promise<LlmReply | null> {
