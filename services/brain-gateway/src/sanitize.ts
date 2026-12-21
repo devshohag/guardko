@@ -82,7 +82,7 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
   since_days: { pattern: /^\d{1,2}$/, label: "a number of days" },
   // Step 4 pc.* typed actions (validatePcParams re-checks semantics).
   mode: { pattern: /^(isolated|full_pc)$/, label: "isolated or full_pc" },
-  action: { pattern: /^(navigate|read|click|fill|type|key|scroll|open_app|upload_cv_downloads|git_init|git_add|git_commit|git_push)$/, label: "a typed PC action" },
+  action: { pattern: /^(navigate|read|click|fill|type|key|scroll|open_app|upload_cv_downloads|git_init|git_add|git_commit|git_push|create_folder)$/, label: "a typed PC action" },
   app: { pattern: /^(edge|chrome|firefox|notepad|calculator|explorer|vscode|word|excel|powerpoint)$/, label: "an allowlisted app" },
   read_query: { pattern: /^(downloads_first_pdf|git_status)$/, label: "downloads_first_pdf or git_status" },
   folder: { pattern: /^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/, label: "an absolute Windows folder path like D:\\project" },

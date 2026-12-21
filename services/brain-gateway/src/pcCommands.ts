@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"] as const;
+export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder"] as const;
 export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"] as const;
 const BROWSER_APPS = ["edge", "chrome", "firefox"];
 export type PcAction = typeof PC_ACTIONS[number];
@@ -33,7 +33,7 @@ export function coord(v: unknown): number | null {
   return null;
 }
 /** Normalize coord params to numbers for the desktop (Rust f64). */
-const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads"]);
+const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads", "create_folder"]);
 export function effectivePcMode(toolId: string, p: Record<string, unknown>): string {
   if (p.mode !== undefined) return String(p.mode);
   const action = toolId === "pc.read" ? "read" : String(p.action ?? "");
@@ -84,6 +84,15 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
     if (mode !== "full_pc") return "upload_cv_downloads requires full_pc mode (user opt-in in desktop settings)";
     const name = String(p.element_name ?? "");
     if (!/^[^\\/:*?"<>|]+\.pdf$/i.test(name)) return "element_name must be the exact Downloads PDF filename (from pc.read read_query=downloads_first_pdf)";
+  }
+  if (action === "create_folder") {
+    if (mode !== "full_pc") return "create_folder requires full_pc mode (user opt-in in desktop settings)";
+    const folder = String(p.folder ?? "");
+    if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/.test(folder) || folder.includes("..") ||
+        /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i.test(folder) ||
+        /[\\. ]$/.test(folder)) {
+      return "folder must be an absolute Windows path to create (not a system folder, no ..)";
+    }
   }
   const gitAction = typeof action === "string" && action.startsWith("git_");
   if (gitAction || p.read_query === "git_status") {

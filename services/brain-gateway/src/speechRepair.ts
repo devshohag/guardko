@@ -52,7 +52,7 @@ export const SPEECH_LOW_CONFIDENCE = 0.6;
 /** Known mishearings -> canonical Guardko vocabulary. Whole-phrase,
  *  case-insensitive; Bangla script forms included. Order matters:
  *  longer phrases first. */
-const REPAIRS: readonly { pattern: RegExp; replacement: string }[] = [
+const REPAIRS: readonly { pattern: RegExp; replacement: string | ((m: string) => string) }[] = [
   { pattern: /\b(sun era|shun era|soon era|sonera|shunera|sunaira)\b/gi, replacement: "Sunera" },
   { pattern: /শুনেরা|সুনারা/g, replacement: "সুনেরা" },
   { pattern: /\b(guard co|guard go|gurdko|gardko)\b/gi, replacement: "Guardko" },
@@ -60,6 +60,7 @@ const REPAIRS: readonly { pattern: RegExp; replacement: string }[] = [
   { pattern: /\b(down load|downlod|downlods|daunload)\b/gi, replacement: "Downloads" },
   { pattern: /\b(see vee|cee vee|sivi|si vi)\b/gi, replacement: "CV" },
   { pattern: /\b(link din|linked in|linkdin|linktin)\b/gi, replacement: "LinkedIn" },
+  { pattern: /\b(linked|serrch|serch)\b/gi, replacement: (m: string) => /^l/i.test(m) ? "LinkedIn" : "search" },
   { pattern: /\b(ez browser|age browser|edge browser)\b/gi, replacement: "Edge browser" },
   { pattern: /\b(chrome browser|krom)\b/gi, replacement: "Chrome" },
   { pattern: /\b(open koro|open karo|opon koro)\b/gi, replacement: "open koro" },
@@ -86,7 +87,7 @@ export function repairSpeechText(
   const raw = String(rawText ?? "");
   let repaired = raw.trim();
   for (const { pattern, replacement } of REPAIRS) {
-    repaired = repaired.replace(pattern, replacement);
+    repaired = repaired.replace(pattern, replacement as string);
   }
   repaired = repaired.replace(/\s+/g, " ").trim();
   const changed = repaired !== raw.trim();

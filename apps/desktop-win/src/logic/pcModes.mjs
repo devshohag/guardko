@@ -9,7 +9,7 @@
 export const PC_MODES = ["isolated", "full_pc"];
 export const normalizePcMode = (v) => (v === "full_pc" ? "full_pc" : "isolated");
 const SECRET_RE = /(password|passwd|pwd|otp|one[- ]?time|cvv|cvc|card[- ]?number|pin\b|secret|token|api[- ]?key|credential)/i;
-const ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"];
+const ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder"];
 export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"];
 
 /** Returns {ok, mode, action} or {ok:false, error}. */
@@ -22,7 +22,7 @@ export function validatePcCommand(command, settingsMode) {
   }
   const action = command?.tool_id === "pc.read" ? "read" : p.action;
   if (!ACTIONS.includes(action)) return { ok: false, error: "typed action not in allowlist" };
-  if ((action === "open_app" || action === "upload_cv_downloads" || action.startsWith("git_") || p.read_query) && requested !== "full_pc") {
+  if ((action === "open_app" || action === "upload_cv_downloads" || action.startsWith("git_") || action === "create_folder" || p.read_query) && requested !== "full_pc") {
     return { ok: false, error: "this action needs full PC mode (opt-in in desktop settings)" };
   }
   if (action === "open_app" && !PC_APPS.includes(p.app)) {
@@ -31,7 +31,7 @@ export function validatePcCommand(command, settingsMode) {
   if (action === "upload_cv_downloads" && !/^[^\\/:*?"<>|]+\.pdf$/i.test(String(p.element_name ?? ""))) {
     return { ok: false, error: "CV filename must be a plain Downloads PDF name" };
   }
-  if (action.startsWith("git_") || p.read_query === "git_status") {
+  if (action.startsWith("git_") || action === "create_folder" || p.read_query === "git_status") {
     const folder = String(p.folder ?? "");
     if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/.test(folder) || folder.includes("..") ||
         /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i.test(folder)) {

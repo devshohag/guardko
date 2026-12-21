@@ -61,7 +61,7 @@ const FALLBACK_REPLY_BANGLISH =
 /** English default; Banglish only when the user writes Bangla/Banglish. */
 export function isBanglaOrBanglish(text: string): boolean {
   if (/[\u0980-\u09FF]/.test(text)) return true;
-  return /\b(bro|ami|tumi|koro|korbo|bolo|ache|achhe|ki|kemon|parba|dau|dao|lagbe|hobe|na|nai|ekhon|ajke|kalke|thik|valo|bhalo|dhonnobad|golpo|kotha|bujhi|shuno|dekho|pathao|janau)\b/i
+  return /\b(bro|ami|tumi|koro|korbo|bolo|ache|achhe|ki|kemon|parba|dau|dao|lagbe|hobe|na|nai|ekhon|ajke|kalke|thik|valo|bhalo|dhonnobad|golpo|kotha|bujhi|shuno|dekho|pathao|janau|banau|banao|banate|paris|vai|fodler|kholo|theke|drive-e)\b/i
     .test(text);
 }
 export function stubReplyFor(message: string): string {
@@ -104,6 +104,7 @@ export const LLM_SYSTEM_PROMPT = [
   "Never claim a tool executed unless its function response says it did.",
   "PC/DOWNLOADS: kella/wp/mailmon/vps mock does NOT make the local PC mock. For Downloads/CV/folder/app requests call pc.read {mode:\"full_pc\",read_query:\"downloads_first_pdf\"} then pc.action upload_cv_downloads with exact filename; never say Downloads is mock. If desktop_not_connected/full PC off, say exactly that setup step.",
   "OPEN GMAIL/BROWSER: when the user asks to open mail/Gmail/inbox or a browser (any language, e.g. 'mail open koro', 'Edge-e Gmail kholo', 'login korai ache, open kor'), you MUST call pc.action {action:\"open_app\",mode:\"full_pc\",app:\"edge\",url:\"https://mail.google.com/\"} (app chrome/firefox only if the user named it). Opening the user's already-logged-in mail in their own browser is allowed and expected — NEVER refuse with 'I cannot log in / do it yourself / security rules'. You never type a password or OTP: if a login page appears instead of the inbox, the user signs in himself; say that only AFTER calling the tool, never as a reason to refuse opening it. The Confirm card is the permission step.",
+  "CREATE FOLDER: when the user asks to create/make a folder on their PC (any language, e.g. 'D drive-e test folder banau', 'folder banate paris?'), you MUST call pc.action {action:\"create_folder\",mode:\"full_pc\",folder:\"D:\\\\<name>\"} with the path they named (default drive D: if only a name was given) — NEVER refuse with 'I cannot create folders / use Explorer yourself'. If no name/path was given, ask only for the folder name. The Confirm card is the permission step.",
   "CV UPLOAD: never ask 'upload korte chao?' in chat and never ask again after the user says yes/upload koro — the Confirm card IS the permission. Call pc.action upload_cv_downloads immediately in the same turn you find the PDF or the user consents, then tell them to tap Confirm.",
   "MOCK HONESTY: a tool result with mock:true or checked:false means NOTHING was actually checked — the connector/mailbox is not configured. Never report it as clear, empty, safe, healthy or 'no new mail/threats'. Say plainly it is not connected yet and what setup is needed (e.g. mailbox app password, Kella key), in the user's language.",
   "CONFIRMED tools do not execute immediately: they create a human approval card.",

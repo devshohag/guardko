@@ -5,7 +5,7 @@
  * cannot run without the human approval token.
  */
 import type { ActionContract } from "@guardko/contracts";
-import { JobFinder, jobFinderFromEnv, linkedinSearchUrl } from "./jobFinder.js";
+import { JobFinder, jobFinderFromEnv } from "./jobFinder.js";
 import { MailClient, mailConfigFromEnv } from "./mailClient.js";
 import { CvStore } from "./cvStore.js";
 import { ProfileStore } from "./profileStore.js";
@@ -52,7 +52,9 @@ export class PersonalAssistant {
     return {
       mail: this.#mockAll ? "mock" : this.#mail ? "live"
         : this.#failClosed ? "not_configured" : "mock",
-      jobs: this.#mockAll ? "mock" : "live",
+      // Public job APIs need no key/config: product-connector mock
+      // mode must never fake them (Mouse: ASP.NET search said mock).
+      jobs: "live",
     };
   }
 
@@ -106,14 +108,8 @@ export class PersonalAssistant {
             applications_replied: applications.filter((a) => a.status === "replied").length } };
         }
         case "jobs.search": {
-          if (this.#mockAll) {
-            const q = str(p, "query");
-            return { ok: true, mock: true, data: {
-              query: q, jobs: [], linkedin_search_url: linkedinSearchUrl(q, str(p, "location") || undefined),
-              note_markdown: `# Job note — ${q}\nMock mode: no listings fetched.`,
-              limits: "mock mode",
-            } };
-          }
+          // Always live public APIs, even in mockAll: no connector
+          // config exists for jobs, so mocking it only lied.
           const profile = await this.cv.profile();
           const r = await this.#jobs.search(str(p, "query"), str(p, "location") || undefined);
           if (profile?.skills.length) {
