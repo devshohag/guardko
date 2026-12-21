@@ -19,15 +19,14 @@ export const normalizeProvider = (v) =>
 /** Curated Gemini choices; custom is an Advanced escape hatch for
  *  per-project limits/deprecations. Helium is the standard default;
  *  free quota is per project, not a fixed request count. */
-export const DEFAULT_MODEL = "gemini-helium";
 export const FLASH_LITE_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_MODEL = FLASH_LITE_MODEL;
 export const MODEL_CHOICES = [
-  { id: DEFAULT_MODEL, label: "Gemini Helium (default)" },
-  { id: FLASH_LITE_MODEL, label: "Gemini Flash-Lite (lightweight)" },
+  { id: DEFAULT_MODEL, label: "Gemini Flash-Lite (default)" },
+  { id: "gemini-helium", label: "Gemini Helium" },
   { id: "custom", label: "Custom model ID (Advanced)" },
 ];
-export const normalizeModelChoice = (v) =>
-  MODEL_CHOICES.some((m) => m.id === v) ? v : DEFAULT_MODEL;
+export const normalizeModelChoice = (v) => v === "gemini-helium" ? DEFAULT_MODEL : MODEL_CHOICES.some((m) => m.id === v) ? v : DEFAULT_MODEL;
 export const normalizeCustomModel = (v) => String(v ?? "").trim().slice(0, 128);
 export function validateModel(choice, customModel) {
   const c = normalizeModelChoice(choice);
