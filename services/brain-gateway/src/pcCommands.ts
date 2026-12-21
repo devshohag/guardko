@@ -8,7 +8,9 @@
  */
 import { randomUUID } from "node:crypto";
 
-export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll"] as const;
+export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads"] as const;
+export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"] as const;
+const BROWSER_APPS = ["edge", "chrome", "firefox"];
 export type PcAction = typeof PC_ACTIONS[number];
 export const PC_MODES = ["isolated", "full_pc"] as const;
 export type PcMode = typeof PC_MODES[number];
@@ -64,6 +66,20 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
     return "secret value blocked";
   }
   if (action === "navigate" && !p.url) return "navigate requires url";
+  if (action === "open_app") {
+    if (mode !== "full_pc") return "open_app requires full_pc mode (user opt-in in desktop settings)";
+    if (!PC_APPS.includes(p.app as typeof PC_APPS[number])) return `app must be one of ${PC_APPS.join("/")}`;
+    if (p.url && !BROWSER_APPS.includes(p.app as string)) return "url only allowed for browser apps";
+  }
+  if (action === "upload_cv_downloads") {
+    if (mode !== "full_pc") return "upload_cv_downloads requires full_pc mode (user opt-in in desktop settings)";
+    const name = String(p.element_name ?? "");
+    if (!/^[^\\/:*?"<>|]+\.pdf$/i.test(name)) return "element_name must be the exact Downloads PDF filename (from pc.read read_query=downloads_first_pdf)";
+  }
+  if (p.read_query !== undefined) {
+    if (toolId !== "pc.read" || p.read_query !== "downloads_first_pdf") return "read_query must be downloads_first_pdf on pc.read";
+    if (mode !== "full_pc") return "downloads_first_pdf requires full_pc mode (user opt-in in desktop settings)";
+  }
   if (action === "click" && mode === "isolated" && !p.selector && !p.element_name) {
     return "isolated click requires selector or element_name (pre-click verification)";
   }

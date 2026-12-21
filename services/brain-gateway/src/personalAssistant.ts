@@ -67,11 +67,15 @@ export class PersonalAssistant {
       } };
     }
     const p = action.params;
+    const notChecked = {
+      checked: false, configured: false,
+      warning: "MAILBOX NOT CONNECTED: no mail was checked. Do NOT say inbox is clear/empty. Tell the user to set GUARDKO_MAIL_ADDRESS + GUARDKO_MAIL_APP_PASSWORD (app password) first.",
+    };
     const fixtures: Record<string, unknown> = {
-      "mail.search": { messages: [], note: "mock mailbox: set GUARDKO_MAIL_ADDRESS + app password for real mail" },
-      "mail.read": { message: null, note: "mock mailbox" },
-      "mail.send": { accepted: false, sent: false, note: "mock: no email was sent; configure mailbox first" },
-      "mail.reply_check": { unread: 0, messages: [], note: "mock mailbox" },
+      "mail.search": { ...notChecked, messages: null },
+      "mail.read": { ...notChecked, message: null },
+      "mail.send": { ...notChecked, accepted: false, sent: false },
+      "mail.reply_check": { ...notChecked, unread: null, messages: null },
     };
     return { ok: true, mock: true, data: fixtures[action.tool_id] ?? {} };
   }
@@ -249,7 +253,7 @@ export class PersonalAssistant {
     const jobData = (jobs?.data ?? {}) as { jobs?: { title: string; company: string; url: string }[] };
     const lines = [
       `Daily report ${new Date().toISOString().slice(0, 10)}`,
-      `Mail: ${mail.ok ? `${mailData.unread ?? 0} unread, ${mailData.messages?.length ?? 0} recent` : `unavailable (${mail.error?.message ?? "error"})`}`,
+      `Mail: ${mail.mock ? "NOT CHECKED — mailbox not connected (mock), do not report as clear" : mail.ok ? `${mailData.unread ?? 0} unread, ${mailData.messages?.length ?? 0} recent` : `unavailable (${mail.error?.message ?? "error"})`}`,
       ...(mailData.messages ?? []).slice(0, 5).map((m) => `- ${m.from}: ${m.subject}`),
       query
         ? `Jobs (${query}): ${jobs?.ok ? `${jobData.jobs?.length ?? 0} relevant public listings` : "unavailable"}`
