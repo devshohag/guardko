@@ -443,3 +443,25 @@ describe("open Gmail in Edge (no refusal)", () => {
     assert.match(LLM_SYSTEM_PROMPT, /NEVER refuse/);
   });
 });
+
+describe("final 5 commands deterministic", () => {
+  test("browser/report/jobs intents + tool calls, api 0", async () => {
+    const calls = [];
+    const r = router({}, async () => { throw new Error("no API"); });
+    const exec = async (toolId, args) => { calls.push([toolId, args]);
+      if (toolId === "assistant.daily_report") return { decision: "ALLOW", mock: true, data: { report: "Daily report\\nMail: NOT CHECKED" } };
+      if (toolId === "cv.profile") return { decision: "ALLOW", data: { profile: { skills: ["C#", "ASP.NET"] } } };
+      if (toolId === "jobs.search") return { decision: "ALLOW", mock: false, data: { jobs: [{ title: ".NET Dev", company: "X", url: "https://x.example/job" }], linkedin_search_url: "https://www.linkedin.com/jobs/search/?keywords=C%23", note_path: "data/notes/jobs.md" } };
+      return { decision: "NEEDS_APPROVAL", needs_approval: true }; };
+    let reply = await r.reply({ history: [], message: "browser open koro", executeTool: exec });
+    assert.match(reply.text, /Confirm/); assert.equal(reply.api_calls, 0);
+    reply = await r.reply({ history: [], message: "report dau", executeTool: exec });
+    assert.match(reply.text, /MOCK\/DEMO/); assert.equal(reply.mock, true);
+    reply = await r.reply({ history: [], message: "linkedin theke job search kore summary note koro", executeTool: exec });
+    assert.match(reply.text, /no LinkedIn login, no scraping/);
+    assert.match(reply.text, /Note:/);
+    assert.deepEqual(calls.map((c) => c[0]),
+      ["pc.action", "assistant.daily_report", "cv.profile", "jobs.search"]);
+    assert.equal(calls[3][1].query, "C# ASP.NET");
+  });
+});
