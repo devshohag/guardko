@@ -669,7 +669,15 @@ async function finishTurn(samples) {
   let text = "";
   let speech = null;
   try {
-    if (!hasSpeech(samples)) { const e = new Error("no speech"); e.voiceKind = "empty"; throw e; }
+    // Splitter "end" already gated real sound (>=160ms loud);
+    // hasSpeech() here re-rejected soft Bangla before transcription
+    // ever ran -> "lekha pai nai" with no API call (live screenshot).
+    // Only a truly silent/empty buffer is dropped locally.
+    let peak = 0;
+    for (const v of samples ?? []) peak = Math.max(peak, Math.abs(v));
+    if (!samples?.length || peak < 0.002) {
+      const e = new Error("no speech"); e.voiceKind = "empty"; throw e;
+    }
     const data = await transcribeSamples(samples);
     // Speech repair: repaired text drives intent, raw is preserved
     // and sent with confidence so Brain can ask/refine honestly.
