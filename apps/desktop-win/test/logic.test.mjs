@@ -1038,3 +1038,19 @@ test("shunchi loop: immediate speech begins, soft fan speech, ears persist", () 
   assert.match(main, /recentSound\(\)/);
   assert.match(main, /mic-e awaz khub kom/);
 });
+
+import { speakButtonView, speakTurnDecision, speakPhaseLabel } from "../src/logic/speakMode.mjs";
+test("speak mode: tap directed, no wake name, stop ends, button face", () => {
+  // Plain speech is directed in Speak mode (tap was the direction).
+  assert.deepEqual(speakTurnDecision("gmail open koro", "Sunera"),
+    { action: "respond", text: "gmail open koro" });
+  assert.deepEqual(speakTurnDecision("Sunera, gmail open koro", "Sunera"),
+    { action: "respond", text: "gmail open koro" });
+  assert.equal(speakTurnDecision("chup", "Sunera").action, "end");
+  assert.equal(speakTurnDecision("that's all", "Sunera").action, "end");
+  assert.equal(speakTurnDecision("", "Sunera").action, "ignore");
+  assert.match(speakButtonView(false, "auto").label, /বলো/);
+  assert.match(speakButtonView(true, "en-US").label, /End/);
+  assert.match(speakPhaseLabel("listening", "auto"), /শুনছি/);
+  assert.match(speakPhaseLabel("speaking", "en-US"), /Speaking/);
+});
