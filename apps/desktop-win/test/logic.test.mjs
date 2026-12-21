@@ -538,8 +538,8 @@ test("attachDrag: pointercancel and keyboard click", async () => {
 
 test("Step3 minor: emergencyStop discards recording", () => {
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
-  assert.match(main, /discardRecording = true; state\.recorder\.stop\(\)/);
-  assert.match(main, /if \(state\.discardRecording\) \{ state\.discardRecording = false; chunks\.length = 0; return; \}/);
+  assert.match(main, /stopConversation\(false\); stopSpeaking\(\)/); // emergency stop ends call + speech
+  assert.match(main, /if \(turnRec\) \{ stopRecorder\(turnRec\); turnRec = null; \}/);
 });
 
 test("Step4 pc modes: isolated default, full opt-in, secret/confirm block, mouse pause", async () => {
@@ -594,4 +594,44 @@ test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   assert.match(rust, /provider: default_provider\(\)/);
   assert.match(rust, /wizard_done: false/);
   assert.match(rust, /normalize_provider/);
+});
+
+import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "../src/logic/conversation.mjs";
+test("voice call: VAD auto-send on pause, blip ignored, barge-in strict", () => {
+  const vad = new VadDetector({ silenceMs: 900 });
+  assert.equal(vad.push(0.001, 0), null);
+  assert.equal(vad.push(0.2, 100), null); // needs sustained
+  assert.equal(vad.push(0.2, 250), "speech-start");
+  assert.equal(vad.push(0.2, 900), null);
+  assert.equal(vad.push(0.001, 1200), null); // pause not long enough
+  assert.equal(vad.push(0.001, 1850), "speech-end"); // auto-send
+  const blip = new VadDetector({ silenceMs: 900 });
+  blip.push(0.2, 0); blip.push(0.2, 150);
+  assert.equal(blip.push(0.001, 1200), null); // cough: no send
+  const barge = new VadDetector({ bargeIn: true });
+  assert.equal(barge.push(0.05, 0), null); // own-voice echo level
+  assert.equal(barge.push(0.05, 500), null);
+  barge.push(0.25, 1000);
+  assert.equal(barge.push(0.25, 1150), null); // sustained 220ms
+  assert.equal(barge.push(0.25, 1250), "speech-start"); // interrupt
+  assert.ok(rmsOf(new Float32Array([0.5, -0.5])) > 0.49);
+});
+test("voice call: turn loop, barge-in, error survives, speak dedupe", () => {
+  const c = new Conversation();
+  assert.equal(c.next("speech-end"), "off");
+  c.next("start"); assert.equal(c.state, "listening");
+  c.next("speech-end"); assert.equal(c.state, "thinking");
+  c.next("reply"); assert.equal(c.state, "speaking");
+  c.next("barge-in"); assert.equal(c.state, "listening"); // interrupt
+  c.next("speech-end"); c.next("reply"); c.next("spoken");
+  assert.equal(c.state, "listening"); // no tap again
+  c.next("speech-end"); c.next("error"); assert.equal(c.state, "listening");
+  c.next("stop"); assert.equal(c.active, false);
+  const d = new SpeakDedupe();
+  assert.equal(d.claim("reply-1", 1000), true);
+  assert.equal(d.claim("reply-1", 2000), false); // SSE + response: once
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /\/v1\/tts/); assert.match(main, /echoCancellation: true/);
+  assert.match(main, /beginListeningTurn\(bargeRec\)/);
+  assert.match(main, /cloudFirst/); // Bangla cloud TTS first
 });
