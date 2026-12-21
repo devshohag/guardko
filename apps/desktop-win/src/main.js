@@ -18,7 +18,7 @@ import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus, mock
 import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
 import { attachDrag, clampDrawerSize } from "./logic/drag.mjs";
-import { PcSession, normalizePcMode, validatePcCommand } from "./logic/pcModes.mjs";
+import { PcSession, normalizePcMode, validatePcCommand, isLocalTypedAction } from "./logic/pcModes.mjs";
 import { WIZARD_STEPS, PROVIDERS, MODEL_CHOICES, DEFAULT_MODEL, needsWizard, normalizeProvider, normalizeModelChoice, normalizeCustomModel, validateModel, resolveModel, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, classifyBrainVerify, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
@@ -326,8 +326,8 @@ async function approvePending(id) {
   try {
     const res = await brainFetch(`/v1/approve/${encodeURIComponent(id)}`, { method: "POST", body: {}, signal: op.signal });
     if (op.isCurrent()) setStatus(res?.success === false
-      ? "Approved, but it did NOT execute — connector not configured / failed. Check setup."
-      : "Approved and executed.");
+      ? `Confirm done, but NOT executed: ${res?.failure_detail ?? res?.execution_error ?? res?.reason ?? "execution failed"}`
+      : "Confirm done — executed. No second Confirm needed.");
   } catch (err) {
     if (isAbortError(err)) {
       setStatus("Stop pressed after Confirm was sent — Brain may already have executed it. Checking…");
@@ -1176,8 +1176,10 @@ async function pollPcCommands() {
     for (const command of commands ?? []) {
       const check = validatePcCommand(command, state.settings.pcMode);
       let result;
-      if (pcSession.blocked) {
-        result = { ok: false, error: "PC paused/stopped on desktop — tap Resume, then ask again" };
+      if (pcSession.blockedFor(check.action)) {
+        result = { ok: false, error: pcSession.stopped
+          ? "PC stopped on desktop — tap Resume, then ask again"
+          : "PC paused (mouse touched) — tap Resume, then ask again" };
       } else if (!check.ok) {
         result = { ok: false, error: check.error };
       } else if (!invoke) {
@@ -1185,8 +1187,10 @@ async function pollPcCommands() {
       } else {
         pcSession.begin(`${check.mode} ${check.action}`); renderPcBar(); if (check.mode !== "full_pc") openDrawer(); // full_pc: no focus steal
         try {
-          const cursor = await invoke("pc_cursor").catch(() => null);
-          if (pcSession.checkMouseTouch(cursor)) throw new Error("paused: user touched mouse");
+          if (!isLocalTypedAction(check.action)) {
+            const cursor = await invoke("pc_cursor").catch(() => null);
+            if (pcSession.checkMouseTouch(cursor)) throw new Error("paused: user touched mouse");
+          }
           const outcome = await invoke("pc_execute", {
             action: { mode: check.mode, action: check.action,
               url: command.params.url ?? null, selector: command.params.selector ?? null,
