@@ -945,3 +945,25 @@ test("mikuda mic: silence never sent, trim, wav, resample, pieces", () => {
   const worklet = readFileSync(new URL("../src/mic-worklet.js", import.meta.url), "utf8");
   assert.match(worklet, /registerProcessor\("guardko-mic"/);
 });
+test("mikuda workable: pull graph, single-flight, wake queue, no early call", () => {
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  // Worklet must reach destination (muted) or WebView2 may not render it.
+  assert.match(main, /node\.connect\(mute\); mute\.connect\(audioCtx\.destination\)/);
+  // Mic open is single-flight; permission vs no-device told apart.
+  assert.match(main, /micOpening = openMic\(\)/);
+  assert.match(main, /NotAllowedError/);
+  // Suspended context (talking auto-start) warns + gesture retries.
+  assert.match(main, /audioCtx\.state !== "running"/);
+  assert.doesNotMatch(main, /unlockAudio, \{ once: true \}/);
+  // Wake keeps capturing during transcribe: queued sentences, cap 2.
+  assert.match(main, /queue\.push\(samples\)/);
+  assert.match(main, /queue\.length > 2/);
+  // No early pause transcribe: one Gemini call, whole sentence.
+  assert.doesNotMatch(main, /earlyTimer|transcribeSamples\(snapshot\)\.catch/);
+  // Wake busy marker set before the mic await (double-start race).
+  assert.ok(main.indexOf("busy marker BEFORE await") <
+    main.indexOf("await ensureMic()", main.indexOf("busy marker BEFORE await")));
+  // Attribution file the micCapture header points at exists.
+  const notice = readFileSync(new URL("../../../NOTICE", import.meta.url), "utf8");
+  assert.match(notice, /Mikuda/); assert.match(notice, /MIT/);
+});
