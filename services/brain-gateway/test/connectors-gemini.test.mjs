@@ -148,7 +148,7 @@ describe("Gemini minors: GUARDKO_REQUIRE_LIVE_CONNECTORS", () => {
     for (const on of ["1", "true", " TRUE "]) {
       assert.deepEqual(connectorRegistryFromEnv(
         { ...allLive, GUARDKO_REQUIRE_LIVE_CONNECTORS: on }).describe(),
-        { kella: "live", wp: "live", mailmon: "live", vps: "not_connected" }, on);
+        { kella: "live", wp: "live", mailmon: "live", vps: "not_connected", pc: "not_connected", mail: "mock", jobs: "live" }, on);
     }
     for (const off of ["0", "false"]) {
       assert.equal(connectorRegistryFromEnv(

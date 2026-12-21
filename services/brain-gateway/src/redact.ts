@@ -46,7 +46,7 @@ const SHAPE_PATTERNS: readonly { readonly pattern: RegExp; readonly replacement:
   // ghp_/github_pat_…, Slack xox…-, AWS access key ids AKIA….
   {
     pattern:
-      /\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+      /\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|AKIA[0-9A-Z]{16})\b/g,
     replacement: REDACTED,
   },
   // JWTs (three base64url segments, header starts eyJ).

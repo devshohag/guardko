@@ -15,7 +15,7 @@ describe("Phase 1.8 Task 5: GUARDKO_MOCK_CONNECTORS=0 fail-closed", () => {
       const registry = connectorRegistryFromEnv({ GUARDKO_MOCK_CONNECTORS: off });
       assert.deepEqual(registry.describe(), {
         kella: "not_configured", wp: "not_configured",
-        mailmon: "not_configured", vps: "not_connected",
+        mailmon: "not_configured", vps: "not_connected", pc: "not_connected", mail: "not_configured", jobs: "live",
       }, off);
       for (const action of ACTIONS) {
         const result = await registry.execute(action);

@@ -6,9 +6,11 @@
  *      BRAIN_HOST, product connector config (KELLA_API_URL/TOKEN,
  *      WP_PANEL_API_URL/TOKEN, MAILMON_API_URL/TOKEN) or
  *      GUARDKO_MOCK_CONNECTORS=1, GUARDKO_REQUIRE_LIVE_CONNECTORS=1
- *      (startup fails if any connector would run mock), GEMINI_API_KEY /
- *      GEMINI_MODEL / GEMINI_ALLOW_PRIVATE_BASE / GUARDKO_REQUIRE_LLM
- *      for the chat LLM router, VPS_AGENT_TOKEN (dedicated daemon
+ *      (startup fails if any connector would run mock),
+ *      GUARDKO_LLM_PROVIDER (gemini|claude|openai|groq|deepseek) +
+ *      BYO key (GEMINI/ANTHROPIC/OPENAI/GROQ/DEEPSEEK_API_KEY) +
+ *      GUARDKO_LLM_SMALL_MODEL/BIG_MODEL/TASK_BUDGET_TOKENS for the
+ *      minimal-cost chat API router (cloud only, no local model), VPS_AGENT_TOKEN (dedicated daemon
  *      poll/result token; unset falls back to BRAIN_API_TOKEN by
  *      explicit choice — when set it must be distinct, see below),
  *      MOBILE_LINK_SECRET (unset = ephemeral per-process secret +
@@ -37,9 +39,10 @@ import { createBrainGateway, type BrainGateway } from "./httpServer.js";
 import { KellaGate } from "./kellaGate.js";
 import { BrainState } from "./state.js";
 import { whatsappFromEnv } from "./whatsapp.js";
-import { geminiLlmFromEnv } from "./llmGemini.js";
+import { llmRouterFromEnv } from "./apiRouter.js";
 import { validateConnectorBaseUrl } from "./connectorUrl.js";
 import { VpsCommandBus } from "./vpsCommands.js";
+import { PcCommandBus } from "./pcCommands.js";
 import { createDefaultVpsBus } from "./vpsHttp.js";
 import { EventBus } from "./eventBus.js";
 import { supabaseFromEnv } from "./supabaseStore.js";
@@ -48,6 +51,7 @@ import { loadDotEnv } from "./envFile.js";
 import { assertDistinctSecrets, resolveMobileLinkSecret } from "./secrets.js";
 import { strictEnvFlag } from "./envFlag.js";
 import { ProactivePoller, proactiveConfigFromEnv } from "./proactive.js";
+import { DailyDigest, digestConfigFromEnv } from "./dailyDigest.js";
 
 export type EnvBrainGateway = BrainGateway & {
   /** Present only when Supabase is configured; resolves after hydration. */
@@ -80,7 +84,7 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
   // Require-live WhatsApp checked first so a required live escalation
   // channel fails startup immediately on mock/missing config.
   const whatsapp = whatsappFromEnv(env);
-  const llm = geminiLlmFromEnv(env);
+  const llm = llmRouterFromEnv(env);
   const apiToken = env.BRAIN_API_TOKEN ?? env.BRAIN_GATEWAY_BEARER_SECRET ?? "";
   const approvalSecret = env.KELLA_APPROVAL_SECRET ?? "";
   if (apiToken.length < 16) {
@@ -142,8 +146,9 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     publishCharacter: () => bus.publish("character", state.characterState()),
     appendAudit: (entry) => auditLog.append(entry),
   });
+  const pcCommands = new PcCommandBus();
   const connectors = connectorRegistryFromEnv(env, {
-    vpsQueue: vpsCommands,
+    vpsQueue: vpsCommands, pcCommands,
     ...(vpsWaitMs !== undefined ? { vpsWaitMs } : {}),
   });
   const publicBaseUrl = env.GUARDKO_PUBLIC_BASE_URL
@@ -179,9 +184,11 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     gate,
     executor: connectors.executor,
     connectorModes: () => connectors.modeSummary(),
+    cvStore: connectors.assistant.cv,
+    profileStore: connectors.assistant.profile,
     state,
     bus,
-    vpsCommands,
+    vpsCommands, pcCommands,
     ...(vpsAgentToken ? { vpsAgentToken } : {}),
     appendAudit: (entry) => auditLog.append(entry),
     readAudit: (limit) => fileAuditLog.readRecent(limit),
@@ -208,16 +215,29 @@ export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): EnvBrainGa
     bus,
     onCriticalEvent: (event) => gateway.escalation.onCriticalEvent(event, null),
   });
+  const digest = new DailyDigest(digestConfigFromEnv(env), async () => {
+    const result = await gate.execute(
+      { tool_id: "assistant.daily_report", risk_tier: "SILENT",
+        params: env.GUARDKO_JOB_KEYWORDS?.trim()
+          ? { query: env.GUARDKO_JOB_KEYWORDS.trim() } : {} },
+      connectors.executor);
+    const data = (result as { result?: { data?: { report?: string } } })
+      .result?.data;
+    const report = data?.report ?? "Daily report unavailable";
+    state.addBriefEntry("info", report.slice(0, 500), "daily-digest");
+    bus.publish("character", state.characterState());
+    return report;
+  });
   const envGateway: EnvBrainGateway = {
     ...gateway,
     proactive,
     async listen(port: number, host?: string): Promise<number> {
       const bound = await gateway.listen(port, host);
-      proactive.start();
+      proactive.start(); digest.start();
       return bound;
     },
     async close(): Promise<void> {
-      proactive.stop();
+      proactive.stop(); digest.stop();
       try {
         await gateway.close();
       } finally {
