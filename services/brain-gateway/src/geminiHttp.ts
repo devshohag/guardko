@@ -23,9 +23,12 @@ export interface GeminiGenerateInput {
   readonly apiKey: string;
   readonly timeoutMs: number;
   readonly fetchImpl: FetchImpl;
-  readonly systemPrompt: string;
+  readonly systemPrompt?: string;
   readonly contents: JsonRecord[];
   readonly functionDeclarations: JsonRecord[];
+  /** TTS audio is far larger than chat JSON; caller raises the cap. */
+  readonly maxResponseBytes?: number;
+  readonly generationConfig?: JsonRecord;
 }
 
 export async function generateGeminiContent(
@@ -56,13 +59,14 @@ export async function generateGeminiContent(
         "x-goog-api-key": input.apiKey,
       },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: input.systemPrompt }] },
+        ...(input.systemPrompt
+          ? { systemInstruction: { parts: [{ text: input.systemPrompt }] } } : {}),
         contents: input.contents,
         ...(input.functionDeclarations.length
           ? { tools: [{ functionDeclarations: input.functionDeclarations }],
               toolConfig: { functionCallingConfig: { mode: "AUTO" } } }
           : {}),
-        generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
+        generationConfig: input.generationConfig ?? { temperature: 0.3, maxOutputTokens: 2048 },
       }),
     }))();
     fetchPromise.catch(() => undefined); // late-rejection guard, see above
@@ -71,7 +75,7 @@ export async function generateGeminiContent(
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`Gemini redirect refused (HTTP ${response.status})`);
     }
-    text = await readCapped(response, MAX_RESPONSE_BYTES, aborted);
+    text = await readCapped(response, input.maxResponseBytes ?? MAX_RESPONSE_BYTES, aborted);
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(`Gemini request timed out after ${input.timeoutMs}ms`);

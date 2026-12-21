@@ -6,6 +6,7 @@ import { SseParser } from "./logic/sseParser.mjs";
 import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
+import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
@@ -21,7 +22,7 @@ const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", s
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
-  abort: null, recognition: null, recorder: null, discardRecording: false, dismissed: new Set(), ops: new OperationTracker() };
+  abort: null, recognition: null, dismissed: new Set(), ops: new OperationTracker() };
 const escDetector = new DoubleEscDetector();
 const foxView = createFoxView({ img: $("fox"), fallback: $("fox-fallback") });
 for (let i = 0; i < 36; i++) { const b = document.createElement("i");
@@ -245,7 +246,7 @@ async function streamLoop(gen) {
 }
 function onStreamEvent({ event, data }) {
   if (event === "character") { state.character = normalizeCharacterState(data); render(); }
-  else if (event === "chat") { state.chat.merge([data?.user, data?.reply], { overwrite: true }); persistChat(); render(); speak(data?.reply?.text); }
+  else if (event === "chat") { state.chat.merge([data?.user, data?.reply], { overwrite: true }); persistChat(); render(); if (!convo.active) speak(data?.reply?.text, data?.reply?.id); }
   else if (event === "event" && data?.severity === "critical") { refreshState(); beep(880); }
 }
 function persistChat() { localStorage.setItem("guardko-chat", JSON.stringify(state.chat)); }
@@ -288,7 +289,7 @@ async function cancelPending(id) {
   render();
   await refreshState();
 }
-async function sendChat(text) {
+async function sendChat(text, { speakReply = true } = {}) {
   try { assertSettingsValid(state.settingsValid); }
   catch (err) { showError(err); $("settings").hidden = false; openDrawer(); return; }
   const op = state.ops.begin("chat"); state.working = true; render();
@@ -296,7 +297,8 @@ async function sendChat(text) {
     const data = await brainFetch("/v1/chat", { method: "POST", body: { message: text }, signal: op.signal });
     if (!op.isCurrent()) return;
     state.chat.merge([data.message, data.reply], { overwrite: true }); persistChat();
-    speak(data.reply?.text);
+    if (speakReply) await speak(data.reply?.text, data.reply?.id);
+    return data.reply;
   } catch (err) {
     if (isAbortError(err)) {
       setStatus("Stop pressed — message may already have reached Brain. Syncing chat…");
@@ -306,21 +308,120 @@ async function sendChat(text) {
     op.done(); state.working = false; render();
   }
 }
-function speak(text) {
-  if (state.settings.silent || !text || !("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 300));
-  utterance.lang = detectTextLang(text);
-  const voice = pickVoice(speechSynthesis.getVoices?.() ?? [], utterance.lang);
-  if (voice) utterance.voice = voice;
-  speechSynthesis.speak(utterance);
+// ---- Voice: spoken replies + human-call conversation ----
+// Bangla root cause: Windows/WebView2 often has NO bn voice, so local
+// speechSynthesis silently says nothing for Bangla script (and
+// getVoices() is async-empty at first). Fix: cloud TTS via Brain
+// (POST /v1/tts, Gemini speech) for Bangla / missing local voice,
+// local voice otherwise, each falling back to the other. Audio is
+// unlocked on the first user gesture so replies can autoplay.
+const convo = new Conversation();
+const speakDedupe = new SpeakDedupe();
+let audioCtx = null, ttsAudio = null, ttsUrl = null, speakGen = 0;
+let cachedVoices = [];
+function refreshVoices() {
+  try { cachedVoices = speechSynthesis?.getVoices?.() ?? []; } catch { cachedVoices = []; }
 }
-let audioCtx = null; // reuse one context; creating one per beep leaks contexts
-function beep(freq) {
-  if (state.settings.silent) return;
+if ("speechSynthesis" in window) {
+  refreshVoices();
+  speechSynthesis.onvoiceschanged = refreshVoices;
+}
+function unlockAudio() {
   try {
     if (!audioCtx || audioCtx.state === "closed") audioCtx = new AudioContext();
     if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  } catch { /* no audio */ }
+  if (!ttsAudio) {
+    ttsAudio = new Audio();
+    // Silent 0.05s WAV inside the gesture: unlocks later autoplay.
+    ttsAudio.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+    ttsAudio.play().then(() => { ttsAudio.pause(); ttsAudio.removeAttribute("src"); })
+      .catch(() => {});
+  }
+  refreshVoices();
+}
+document.addEventListener("pointerdown", unlockAudio, { once: true });
+document.addEventListener("keydown", unlockAudio, { once: true });
+
+function stopSpeaking() {
+  speakGen++;
+  try { speechSynthesis?.cancel(); } catch { /* noop */ }
+  if (ttsAudio) { ttsAudio.pause(); ttsAudio.removeAttribute("src"); }
+  if (ttsUrl) { URL.revokeObjectURL(ttsUrl); ttsUrl = null; }
+}
+function base64ToBlob(b64, mime) {
+  const bin = atob(b64); const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return new Blob([buf], { type: mime || "audio/wav" });
+}
+async function speakCloud(text, lang, gen) {
+  const data = await brain.fetchJson("/v1/tts", { method: "POST",
+    body: { text: text.slice(0, 600), language: lang } });
+  if (data.mock || !data.audio_base64) throw new Error("cloud TTS not configured");
+  if (gen !== speakGen || state.settings.silent) return; // interrupted
+  unlockAudio();
+  ttsUrl = URL.createObjectURL(base64ToBlob(data.audio_base64, data.mime_type));
+  ttsAudio.src = ttsUrl;
+  await new Promise((resolve, reject) => {
+    ttsAudio.onended = resolve;
+    ttsAudio.onerror = () => reject(new Error("audio playback failed"));
+    ttsAudio.play().catch(reject);
+  });
+}
+function speakLocal(text, lang, voice, gen) {
+  return new Promise((resolve, reject) => {
+    if (!("speechSynthesis" in window)) return reject(new Error("no local voice"));
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.slice(0, 600));
+    u.lang = lang; if (voice) u.voice = voice;
+    let started = false;
+    const timer = setTimeout(() => started ? resolve() : reject(new Error("local voice did not start")),
+      Math.min(30_000, 4_000 + text.length * 90));
+    u.onstart = () => { started = true; };
+    u.onend = () => { clearTimeout(timer); resolve(); };
+    u.onerror = (e) => { clearTimeout(timer);
+      if (gen !== speakGen || e.error === "interrupted" || e.error === "canceled") resolve();
+      else reject(new Error(`local voice: ${e.error}`)); };
+    // Chrome/WebView2 quirk: speak() right after cancel() can drop.
+    setTimeout(() => { if (gen === speakGen) speechSynthesis.speak(u); }, 60);
+  });
+}
+/** Speak a reply; resolves when done/interrupted. Silent Mode wins. */
+async function speak(text, replyId) {
+  const clean = String(text ?? "").trim();
+  if (!clean) return;
+  if (state.settings.silent) {
+    setStatus("Silent Mode on — reply text only. Tap Silent off to hear Guardko.");
+    return;
+  }
+  if (!speakDedupe.claim(replyId || clean)) return;
+  stopSpeaking();
+  const gen = speakGen;
+  const lang = state.settings.voiceLang !== "auto"
+    ? state.settings.voiceLang : detectTextLang(clean);
+  refreshVoices();
+  const voice = pickVoice(cachedVoices, lang);
+  // Bangla (or no matching local voice) -> cloud first; else local.
+  const cloudFirst = lang.startsWith("bn") || !voice;
+  try {
+    if (cloudFirst) await speakCloud(clean, lang, gen);
+    else await speakLocal(clean, lang, voice, gen);
+  } catch {
+    if (gen !== speakGen || state.settings.silent) return;
+    try {
+      if (cloudFirst) await speakLocal(clean, lang, voice, gen);
+      else await speakCloud(clean, lang, gen);
+    } catch {
+      if (gen === speakGen) setStatus(lang.startsWith("bn")
+        ? "Bangla voice unavailable — check Brain Gemini key / Silent Mode."
+        : "Voice unavailable — reply shown as text.");
+    }
+  }
+}
+function beep(freq) {
+  if (state.settings.silent) return;
+  try {
+    unlockAudio();
     const osc = audioCtx.createOscillator();
     osc.frequency.value = freq; osc.connect(audioCtx.destination);
     osc.onended = () => osc.disconnect();
@@ -335,72 +436,191 @@ async function blobToBase64(blob) {
   }
   return btoa(bin);
 }
-/** Primary: record -> Brain cloud transcription (Gemini audio,
- *  Whisper-style, auto language, zero PC load). Fallback: Web Speech. */
-async function toggleCloudListening() {
-  if (state.recorder) { state.recorder.stop(); return true; }
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return false;
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { return false; }
+
+// ---- Human-call loop: tap mic once, then just talk ----
+// Mic stream + analyser stay open for the whole call. VAD auto-sends
+// on a natural pause; while Guardko speaks a barge-in VAD (higher
+// threshold, echo-cancelled mic, 1.2s pre-roll recorder) lets the
+// user interrupt by simply talking. Tap mic again / Esc x2 ends it.
+let micStream = null, analyser = null, vadTimer = null;
+let turnRec = null; // {rec, chunks:[{blob,at}], startedAt}
+const bnUi = () => state.settings.voiceLang === "bn-BD";
+function convoStatus(phase) {
+  const bn = bnUi();
+  setStatus({
+    listening: bn ? "🎙 শুনছি… বলো, থামলেই পাঠিয়ে দেব। Tap mic = call end."
+      : "🎙 Listening… just talk, pause and I'll reply. Tap mic to end call.",
+    thinking: bn ? "ভাবছি…" : "Thinking…",
+    speaking: bn ? "বলছি… মাঝখানে বললেই থামব।" : "Speaking… talk to interrupt me.",
+  }[phase] ?? phase);
+}
+function micRms() {
+  if (!analyser) return 0;
+  const frame = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(frame);
+  return rmsOf(frame);
+}
+function startRecorder() {
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg", "audio/mp4"]
     .find((m) => MediaRecorder.isTypeSupported?.(m));
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-  const chunks = [];
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  rec.onstop = async () => {
-    state.recorder = null; state.listening = false;
-    stream.getTracks().forEach((t) => t.stop());
-    $("mic-btn").classList.remove("listening"); render();
-    // Emergency stop discards the recording: never transcribe/send it.
-    if (state.discardRecording) { state.discardRecording = false; chunks.length = 0; return; }
-    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-    if (blob.size < 1000) { setStatus("Didn't catch that — try again."); return; }
-    setStatus("Transcribing…");
-    try {
-      const data = await brain.fetchJson("/v1/transcribe", { method: "POST", body: {
-        audio_base64: await blobToBase64(blob),
-        mime_type: blob.type, language: state.settings.voiceLang,
-      } });
-      const text = String(data.text ?? "").trim();
-      if (!text) throw new Error("empty transcript");
-      openDrawer(); sendChat(text);
-    } catch {
-      setStatus("Cloud transcription unavailable — using browser voice.");
-      startWebSpeech();
+  const rec = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  const holder = { rec, chunks: [], startedAt: Date.now() };
+  rec.ondataavailable = (e) => { if (e.data.size) holder.chunks.push({ blob: e.data, at: Date.now() }); };
+  rec.start(250);
+  return holder;
+}
+function stopRecorder(holder) {
+  return new Promise((resolve) => {
+    if (!holder || holder.rec.state === "inactive") return resolve(holder);
+    holder.rec.onstop = () => resolve(holder);
+    try { holder.rec.stop(); } catch { resolve(holder); }
+  });
+}
+function clearVad() { if (vadTimer) { clearInterval(vadTimer); vadTimer = null; } }
+
+async function beginListeningTurn(existing = null) {
+  if (!convo.active || convo.state !== "listening") return;
+  state.listening = true; $("mic-btn").classList.add("listening"); render();
+  convoStatus("listening");
+  turnRec = existing ?? startRecorder();
+  const vad = new VadDetector({ silenceMs: 900 });
+  if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 400; vad.lastVoiceAt = Date.now(); }
+  const turnStart = Date.now();
+  clearVad();
+  vadTimer = setInterval(() => {
+    if (!convo.active || convo.state !== "listening") return clearVad();
+    const ev = vad.push(micRms(), Date.now());
+    if (ev === "speech-end" || Date.now() - turnStart > 60_000) {
+      clearVad(); finishTurn();
     }
-  };
-  state.recorder = rec; state.listening = true;
-  $("mic-btn").classList.add("listening"); render();
-  setStatus("Listening… tap mic again to send.");
-  rec.start();
-  setTimeout(() => { if (state.recorder === rec) rec.stop(); }, 60_000);
-  return true;
+  }, 50);
+}
+async function finishTurn() {
+  if (convo.state !== "listening") return;
+  convo.next("speech-end"); // -> thinking
+  state.listening = false; render(); convoStatus("thinking");
+  const holder = await stopRecorder(turnRec); turnRec = null;
+  if (!convo.active) return;
+  const blob = new Blob(holder.chunks.map((c) => c.blob),
+    { type: holder.rec.mimeType || "audio/webm" });
+  let text = "";
+  try {
+    if (blob.size < 1200) throw new Error("too short");
+    const data = await brain.fetchJson("/v1/transcribe", { method: "POST", body: {
+      audio_base64: await blobToBase64(blob),
+      mime_type: blob.type, language: state.settings.voiceLang,
+    } });
+    text = String(data.text ?? "").trim();
+    if (!text || data.mock) throw new Error("empty transcript");
+  } catch {
+    if (!convo.active) return;
+    convo.next("error"); // back to listening, call survives
+    setStatus(bnUi() ? "শুনতে পাইনি, আবার বলো…" : "Didn't catch that — say it again…");
+    return beginListeningTurn();
+  }
+  openDrawer();
+  const reply = await sendChat(text, { speakReply: false });
+  if (!convo.active) return;
+  if (!reply?.text) { convo.next("error"); return beginListeningTurn(); }
+  convo.next("reply"); // -> speaking
+  convoStatus("speaking"); render();
+  // Barge-in: pre-roll recorder + strict VAD while speaking.
+  const bargeRec = startRecorder();
+  const bargeVad = new VadDetector({ bargeIn: true, silenceMs: 900 });
+  let barged = false;
+  clearVad();
+  vadTimer = setInterval(() => {
+    if (!convo.active || convo.state !== "speaking") return clearVad();
+    if (bargeVad.push(micRms(), Date.now()) === "speech-start") {
+      barged = true; clearVad();
+      stopSpeaking();
+      convo.next("barge-in"); // -> listening, fresh turn
+      // Keep only the last 1.2s pre-roll so the interrupt's first
+      // words survive without Guardko's whole reply in the audio.
+      const cutoff = Date.now() - 1_200;
+      bargeRec.chunks = bargeRec.chunks.filter((c) => c.at >= cutoff);
+      beginListeningTurn(bargeRec);
+    }
+  }, 50);
+  await speak(reply.text, reply.id);
+  clearVad();
+  if (barged || !convo.active || convo.state !== "speaking") return;
+  await stopRecorder(bargeRec);
+  convo.next("spoken"); // -> listening again, no tap needed
+  beginListeningTurn();
+}
+async function startConversation() {
+  unlockAudio();
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    return startWebSpeechCall();
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+    } });
+  } catch { return startWebSpeechCall(); }
+  unlockAudio();
+  const source = audioCtx.createMediaStreamSource(micStream);
+  analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
+  source.connect(analyser);
+  convo.next("start");
+  openDrawer();
+  beginListeningTurn();
+}
+function stopConversation(note = true) {
+  if (!convo.active && !micStream) return;
+  convo.next("stop");
+  clearVad(); stopSpeaking();
+  if (turnRec) { stopRecorder(turnRec); turnRec = null; }
+  state.recognition?.stop(); state.recognition = null;
+  micStream?.getTracks().forEach((t) => t.stop()); micStream = null; analyser = null;
+  state.listening = false; $("mic-btn").classList.remove("listening"); render();
+  if (note) setStatus(bnUi() ? "Call শেষ। আবার কথা বলতে mic tap করো।"
+    : "Call ended. Tap mic to talk again.");
 }
 async function toggleListening() {
-  if (state.listening && state.recorder) { state.recorder.stop(); return; }
-  if (state.listening) { state.recognition?.stop(); return; }
-  if (await toggleCloudListening()) return;
-  startWebSpeech();
+  unlockAudio();
+  if (convo.active) return stopConversation();
+  if (state.settings.silent) {
+    setStatus("Silent Mode on — turning it off for the call so you can hear replies.");
+    state.settings.silent = false; $("silent").checked = false;
+    await saveSettings().catch(() => {});
+  }
+  return startConversation();
 }
-function startWebSpeech() {
+/** Fallback call loop when MediaRecorder/mic stream unavailable:
+ *  Web Speech final result auto-sends, reply speaks, then listens
+ *  again. No barge-in here (recognition pauses while speaking). */
+function startWebSpeechCall() {
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
   if (!Recognition) { setStatus("Voice input not available in this WebView — type instead."); openDrawer(); return; }
-  const rec = new Recognition();
-  rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
-  rec.interimResults = true; rec.continuous = false;
-  const session = new VoiceSession($("chat-input").value);
-  rec.onresult = (e) => {
-    const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
-    const { display, submit } = session.handle(results);
-    $("chat-input").value = display;
-    if (submit) { openDrawer(); sendChat(submit); $("chat-input").value = session.baseline; }
+  convo.next("start"); openDrawer();
+  const listen = () => {
+    if (!convo.active || convo.state !== "listening") return;
+    const rec = new Recognition();
+    rec.lang = resolveVoiceLang(state.settings.voiceLang, navigator.language);
+    rec.interimResults = true; rec.continuous = false;
+    const session = new VoiceSession("");
+    state.recognition = rec; state.listening = true;
+    $("mic-btn").classList.add("listening"); render(); convoStatus("listening");
+    rec.onresult = async (e) => {
+      const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
+      const { submit } = session.handle(results);
+      if (!submit || convo.state !== "listening") return;
+      convo.next("speech-end"); state.listening = false; convoStatus("thinking");
+      const reply = await sendChat(submit, { speakReply: false });
+      if (!convo.active) return;
+      if (!reply?.text) { convo.next("error"); return listen(); }
+      convo.next("reply"); convoStatus("speaking");
+      await speak(reply.text, reply.id);
+      if (!convo.active || convo.state !== "speaking") return;
+      convo.next("spoken"); listen();
+    };
+    rec.onend = () => { if (convo.active && convo.state === "listening") setTimeout(listen, 300); };
+    rec.onerror = (e) => { if (e.error !== "aborted" && e.error !== "no-speech") setStatus(`Mic: ${e.error}`); };
+    try { rec.start(); } catch { setTimeout(listen, 500); }
   };
-  rec.onend = () => { state.listening = false; $("mic-btn").classList.remove("listening"); render(); };
-  rec.onerror = (e) => { setStatus(`Mic: ${e.error}`); rec.onend(); };
-  state.recognition = rec;
-  try { rec.start(); state.listening = true; $("mic-btn").classList.add("listening"); render(); }
-  catch (err) { showError(err); }
+  listen();
 }
 async function setMode(drawer) {
   $("drawer").hidden = !drawer; $("app").className = drawer ? "drawer" : "collapsed";
@@ -462,8 +682,7 @@ function emergencyStop() {
   pcSession.stop(); renderPcBar(); invoke?.("pc_stop").catch(() => {});
   state.generation++; state.abort?.abort(); // cancel stream loop
   const stopped = state.ops.abortAll(); // abort approve/chat/ack fetches now
-  state.recognition?.stop(); if (state.recorder) { state.discardRecording = true; state.recorder.stop(); }
-  speechSynthesis?.cancel();
+  stopConversation(false); stopSpeaking();
   state.listening = false; state.working = false;
   state.character = { ...state.character, mood: "idle", bubble_text: "Stopped." };
   setStatus(stopped.includes("approve")
@@ -496,7 +715,7 @@ $("settings-btn").onclick = () => { $("settings").hidden = !$("settings").hidden
 $("mic-btn").onclick = toggleListening;
 $("silent").onchange = async (e) => {
   state.settings.silent = e.target.checked;
-  if (state.settings.silent) speechSynthesis?.cancel();
+  if (state.settings.silent) stopSpeaking();
   await saveSettings().catch(showError);
   setStatus(state.settings.silent ? "Silent Mode on." : "Silent Mode off.");
 };

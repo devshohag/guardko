@@ -40,6 +40,7 @@ import {
   MAX_TOOL_CALLS_TOTAL,
   MAX_TOOL_ROUNDS,
   type LlmReply,
+  type TtsResult,
   type LlmToolCallRecord,
   type LlmToolExecutor,
 } from "./llmGemini.js";
@@ -66,6 +67,8 @@ export interface LlmSettings {
   readonly maxApiCalls: number;
   readonly cacheTtlMs: number;
   readonly allowPrivateBase: boolean;
+  readonly ttsModel?: string;
+  readonly ttsVoice?: string;
 }
 
 /** Redacted settings summary safe to show/log (never the key). */
@@ -177,6 +180,9 @@ export function llmSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): LlmSet
     cacheTtlMs: Math.floor(numEnv(env, "GUARDKO_LLM_CACHE_TTL_MS",
       DEFAULT_CACHE_TTL_MS, 0, 3_600_000)),
     allowPrivateBase,
+    ...(env.GEMINI_TTS_MODEL?.trim()
+      ? { ttsModel: modelId(env.GEMINI_TTS_MODEL, "GEMINI_TTS_MODEL") } : {}),
+    ...(env.GEMINI_TTS_VOICE?.trim() ? { ttsVoice: env.GEMINI_TTS_VOICE.trim() } : {}),
   };
 }
 
@@ -266,6 +272,19 @@ export class ApiRouter {
       return { text: "", language: "unknown", mock: true };
     }
     return this.#gemini(false).transcribe(input);
+  }
+
+  /** Cloud TTS (Gemini speech): Bangla replies speak even when the
+   *  PC has no Bangla voice. Non-Gemini/mock -> honest mock, desktop
+   *  falls back to local speechSynthesis. */
+  async synthesize(input: {
+    readonly text: string; readonly language?: string;
+  }): Promise<TtsResult> {
+    if (this.mock || this.provider !== "gemini") {
+      return { audioBase64: "", mimeType: "", mock: true,
+        language: input.language ?? "en-US" };
+    }
+    return this.#gemini(false).synthesize(input);
   }
 
   async reply(input: {
@@ -394,6 +413,8 @@ export class ApiRouter {
       maxApiCalls: this.settings.maxApiCalls,
       budgetTokens: this.settings.budgetTokens,
       ...(this.settings.allowPrivateBase ? { allowPrivateBase: true } : {}),
+      ...(this.settings.ttsModel ? { ttsModel: this.settings.ttsModel } : {}),
+      ...(this.settings.ttsVoice ? { ttsVoice: this.settings.ttsVoice } : {}),
       ...(this.#fetchImpl ? { fetchImpl: this.#fetchImpl } : {}),
     });
     if (big) this.#geminiBig = router; else this.#geminiSmall = router;

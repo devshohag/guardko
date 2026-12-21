@@ -28,6 +28,11 @@ import type { ChatMessage } from "./state.js";
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 export const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
+/** Cloud TTS (Bangla etc. when Windows has no matching voice).
+ *  Override with GEMINI_TTS_MODEL / GEMINI_TTS_VOICE. */
+export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
+export const DEFAULT_GEMINI_TTS_VOICE = "Kore";
+export const MAX_TTS_CHARS = 600;
 /** Total wall-clock budget for one chat reply (all rounds + tools). */
 export const DEFAULT_GEMINI_DEADLINE_MS = 90_000;
 export const MAX_TOOL_ROUNDS = 4;
@@ -119,6 +124,31 @@ export interface LlmRouterLike {
     readonly audioBase64: string; readonly mimeType: string;
     readonly languageHint?: string;
   }): Promise<{ text: string; language: string; mock: boolean }>;
+  /** Optional cloud TTS; mock:true when no Gemini key/provider. */
+  synthesize?(input: {
+    readonly text: string; readonly language?: string;
+  }): Promise<TtsResult>;
+}
+
+export interface TtsResult {
+  readonly audioBase64: string;
+  readonly mimeType: string;
+  readonly language: string;
+  readonly mock: boolean;
+  readonly model?: string;
+}
+
+/** Wrap raw 16-bit mono PCM in a WAV header so WebView <audio> plays it. */
+export function pcmToWav(pcm: Buffer, sampleRate = 24_000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0); header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write("data", 36); header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
 }
 
 export interface GeminiLlmOptions {
@@ -135,6 +165,8 @@ export interface GeminiLlmOptions {
   readonly budgetTokens?: number;
   /** Opt-in private GEMINI_BASE_URL (local proxy); metadata stays blocked. */
   readonly allowPrivateBase?: boolean;
+  readonly ttsModel?: string;
+  readonly ttsVoice?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -221,6 +253,8 @@ export class GeminiLlmRouter {
   readonly #maxRounds: number;
   readonly #maxApiCalls: number;
   readonly #budgetTokens: number;
+  readonly #ttsModel: string;
+  readonly #ttsVoice: string;
 
   constructor(options: GeminiLlmOptions = {}) {
     this.#apiKey = (options.apiKey ?? "").trim();
@@ -254,6 +288,14 @@ export class GeminiLlmRouter {
     this.#maxRounds = options.maxToolRounds ?? MAX_TOOL_ROUNDS;
     this.#maxApiCalls = options.maxApiCalls ?? Number.POSITIVE_INFINITY;
     this.#budgetTokens = options.budgetTokens ?? Number.POSITIVE_INFINITY;
+    this.#ttsModel = options.ttsModel?.trim() || DEFAULT_GEMINI_TTS_MODEL;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(this.#ttsModel)) {
+      throw new Error("GEMINI_TTS_MODEL must be a plain model id");
+    }
+    this.#ttsVoice = options.ttsVoice?.trim() || DEFAULT_GEMINI_TTS_VOICE;
+    if (!/^[A-Za-z]{2,32}$/.test(this.#ttsVoice)) {
+      throw new Error("GEMINI_TTS_VOICE must be a prebuilt voice name");
+    }
     if (!(this.#maxApiCalls >= 1) || !(this.#budgetTokens >= 1)) {
       throw new Error("maxApiCalls/budgetTokens must be positive");
     }
@@ -450,6 +492,55 @@ export class GeminiLlmRouter {
     }
   }
 
+  /**
+   * Cloud TTS via Gemini speech generation. This is the Bangla path:
+   * Windows/WebView2 often has NO bn voice installed, so local
+   * speechSynthesis silently says nothing for Bangla script. Brain
+   * returns playable WAV (PCM wrapped); desktop plays it, and only
+   * falls back to local voices when this is mock/unavailable.
+   */
+  async synthesize(input: {
+    readonly text: string; readonly language?: string;
+  }): Promise<TtsResult> {
+    const language = input.language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(input.language)
+      ? input.language : "en-US";
+    const text = String(input.text ?? "").trim().slice(0, MAX_TTS_CHARS);
+    if (this.mock || !text) {
+      return { audioBase64: "", mimeType: "", language, mock: true };
+    }
+    const { parts } = await generateGeminiContent({
+      baseUrl: this.#baseUrl, model: this.#ttsModel, apiKey: this.#apiKey,
+      timeoutMs: this.#timeoutMs, fetchImpl: this.#fetchImpl,
+      maxResponseBytes: 4 * 1024 * 1024,
+      contents: [{ role: "user", parts: [{ text }] }],
+      functionDeclarations: [],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          languageCode: language,
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: this.#ttsVoice } },
+        },
+      },
+    });
+    const inline = parts.map((x) => isRecord(x.inlineData) ? x.inlineData : null)
+      .find((x) => x && typeof x.data === "string" && x.data.length > 0);
+    if (!inline) throw new Error("Gemini TTS returned no audio");
+    const mime = typeof inline.mimeType === "string" ? inline.mimeType : "";
+    const raw = Buffer.from(String(inline.data).replace(/\s/g, ""), "base64");
+    if (raw.length < 100 || raw.length > 3 * 1024 * 1024) {
+      throw new Error("Gemini TTS audio size invalid");
+    }
+    if (/wav|mpeg|mp3|ogg|opus/i.test(mime)) {
+      return { audioBase64: raw.toString("base64"),
+        mimeType: mime.split(";")[0]!.trim() || "audio/wav",
+        language, mock: false, model: this.#ttsModel };
+    }
+    const rate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24_000);
+    const wav = pcmToWav(raw, Number.isFinite(rate) && rate >= 8_000 && rate <= 48_000 ? rate : 24_000);
+    return { audioBase64: wav.toString("base64"), mimeType: "audio/wav",
+      language, mock: false, model: this.#ttsModel };
+  }
+
   async #generate(
     contents: JsonRecord[],
     remainingMs: number,
@@ -514,6 +605,8 @@ export function geminiLlmFromEnv(
   return new GeminiLlmRouter({
     ...(apiKey ? { apiKey } : {}),
     ...(env.GEMINI_MODEL?.trim() ? { model: env.GEMINI_MODEL } : {}),
+    ...(env.GEMINI_TTS_MODEL?.trim() ? { ttsModel: env.GEMINI_TTS_MODEL } : {}),
+    ...(env.GEMINI_TTS_VOICE?.trim() ? { ttsVoice: env.GEMINI_TTS_VOICE } : {}),
     ...(env.GEMINI_BASE_URL?.trim() ? { baseUrl: env.GEMINI_BASE_URL } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(deadlineMs !== undefined ? { deadlineMs } : {}),
