@@ -71,6 +71,11 @@ struct Settings {
     window_anchor_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_anchor_y: Option<f64>,
+    /// Persisted drawer size (logical px) from the bottom resize grip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawer_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawer_height: Option<f64>,
 }
 fn default_pc_mode() -> String { "isolated".into() }
 fn default_provider() -> String { "gemini".into() }
@@ -124,6 +129,8 @@ impl Default for Settings {
             window_y: None,
             window_anchor_x: None,
             window_anchor_y: None,
+            drawer_width: None,
+            drawer_height: None,
         }
     }
 }
@@ -159,6 +166,13 @@ fn should_persist_anchor(drawer: bool, minimized: bool) -> bool {
 }
 
 /// Bottom-right anchor from a window top-left + size (logical px).
+/// Drawer resize bounds, mirrored in logic/drag.mjs + tauri.conf.
+fn clamp_drawer_size(w: f64, h: f64) -> (f64, f64) {
+    let w = if w.is_finite() { w } else { 380.0 };
+    let h = if h.is_finite() { h } else { 560.0 };
+    (w.clamp(320.0, 560.0), h.clamp(420.0, 920.0))
+}
+
 fn anchor_from(pos: (f64, f64), size: (f64, f64)) -> (f64, f64) {
     (pos.0 + size.0, pos.1 + size.1)
 }
@@ -383,6 +397,20 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
         settings.window_anchor_x = Some(pending.anchor.0);
         settings.window_anchor_y = Some(pending.anchor.1);
     }
+    // Drawer size is owned by resize_drawer; a settings save must not
+    // clobber it, and any supplied value is clamped to bounds.
+    if settings.drawer_width.is_none() || settings.drawer_height.is_none() {
+        if let Some(old) = fs::read_to_string(&path).ok()
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+        {
+            settings.drawer_width = settings.drawer_width.or(old.drawer_width);
+            settings.drawer_height = settings.drawer_height.or(old.drawer_height);
+        }
+    }
+    if let (Some(w), Some(h)) = (settings.drawer_width, settings.drawer_height) {
+        let (w, h) = clamp_drawer_size(w, h);
+        settings.drawer_width = Some(w); settings.drawer_height = Some(h);
+    }
     settings.window_x = None;
     settings.window_y = None;
     let tmp = path.with_extension("json.tmp");
@@ -404,6 +432,20 @@ fn write_anchor(app: &AppHandle, anchor: (f64, f64)) {
     }
     settings.window_anchor_x = Some(anchor.0);
     settings.window_anchor_y = Some(anchor.1);
+    // Drawer size is owned by resize_drawer; a settings save must not
+    // clobber it, and any supplied value is clamped to bounds.
+    if settings.drawer_width.is_none() || settings.drawer_height.is_none() {
+        if let Some(old) = fs::read_to_string(&path).ok()
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+        {
+            settings.drawer_width = settings.drawer_width.or(old.drawer_width);
+            settings.drawer_height = settings.drawer_height.or(old.drawer_height);
+        }
+    }
+    if let (Some(w), Some(h)) = (settings.drawer_width, settings.drawer_height) {
+        let (w, h) = clamp_drawer_size(w, h);
+        settings.drawer_width = Some(w); settings.drawer_height = Some(h);
+    }
     settings.window_x = None;
     settings.window_y = None;
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
@@ -481,7 +523,16 @@ fn dock(window: &WebviewWindow, drawer: bool, corner: bool) {
     // window the user dragged stays where they put it instead of
     // snapping back to the corner on every open/close.
     let monitor = window.primary_monitor().ok().flatten();
-    let (mut w, mut h): (f64, f64) = if drawer { (380.0, 560.0) } else { (184.0, 184.0) };
+    let (mut w, mut h): (f64, f64) = if drawer {
+        // User-resized drawer size persists; default 380x560.
+        let _guard = lock_settings();
+        settings_path(window.app_handle())
+            .ok()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+            .map(|s| clamp_drawer_size(s.drawer_width.unwrap_or(380.0), s.drawer_height.unwrap_or(560.0)))
+            .unwrap_or((380.0, 560.0))
+    } else { (184.0, 184.0) };
     if let Some(m) = &monitor {
         let scale = m.scale_factor();
         let size = m.size().to_logical::<f64>(scale);
@@ -540,6 +591,46 @@ fn set_window_mode(app: AppHandle, drawer: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Bottom-grip resize: grow/shrink the drawer keeping its bottom-right
+/// corner anchored (dragging down makes chat taller, never off-screen).
+/// `persist` is set on pointer-up so the size survives restarts without
+/// writing settings.json on every pointermove.
+#[tauri::command]
+fn resize_drawer(app: AppHandle, width: f64, height: f64, persist: bool) -> Result<(), String> {
+    if !DRAWER_MODE.load(Ordering::SeqCst) { return Ok(()); }
+    let window = app.get_webview_window("main").ok_or("main window missing")?;
+    let (mut w, mut h) = clamp_drawer_size(width, height);
+    if let Ok(Some(m)) = window.primary_monitor() {
+        let size = m.size().to_logical::<f64>(m.scale_factor());
+        w = w.min((size.width - 24.0).max(320.0));
+        h = h.min((size.height - 80.0).max(420.0));
+    }
+    let anchor = window.outer_position().ok()
+        .zip(window.outer_size().ok()).zip(window.scale_factor().ok())
+        .map(|((pos, size), scale)| {
+            let pos = pos.to_logical::<f64>(scale);
+            let size = size.to_logical::<f64>(scale);
+            (pos.x + size.width, pos.y + size.height)
+        });
+    let _ = window.set_size(LogicalSize::new(w, h));
+    if let Some((right, bottom)) = anchor {
+        let _ = window.set_position(LogicalPosition::new(right - w, bottom - h));
+    }
+    if persist {
+        if let Ok(path) = settings_path(&app) {
+            let _guard = lock_settings();
+            let mut settings: Settings = fs::read_to_string(&path).ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+            settings.drawer_width = Some(w);
+            settings.drawer_height = Some(h);
+            if let Ok(raw) = serde_json::to_string_pretty(&settings) {
+                let _ = fs::write(&path, raw);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct ShortcutErrors(Mutex<Vec<String>>);
 
 #[tauri::command]
@@ -577,6 +668,7 @@ pub fn run() {
             get_settings,
             save_settings,
             set_window_mode,
+            resize_drawer,
             shortcut_errors,
             pc::pc_execute,
             pc::pc_stop,

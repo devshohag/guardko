@@ -115,5 +115,5 @@ export function mockBanner({ connected = false, connectors = null } = {}) {
   if (!connected || !connectors || connectors.aggregate === "live") return null;
   const fake = CONNECTOR_KEYS.filter((k) => connectors[k] !== "live" && connectors[k] !== "polling");
   if (!fake.length) return null;
-  return `⚠ MOCK / DEMO — ${fake.join(", ")} not connected yet, so that data is sample data, not real.`;
+  return `⚠ MOCK / DEMO · ${fake.join(", ")}`;
 }

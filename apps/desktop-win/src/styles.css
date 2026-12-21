@@ -243,3 +243,21 @@ html, body { background: transparent; overflow: hidden; }
 .live-dot{width:9px;height:9px;border-radius:50%;background:#38BDF8;flex:none;animation:livePulse 1.1s ease-in-out infinite}
 @keyframes livePulse{0%,100%{transform:scale(.7);opacity:.55}50%{transform:scale(1.25);opacity:1}}
 .msg.user.live{opacity:.75;border:1px dashed rgba(125,211,252,.7);font-style:italic}
+
+/* --- Design fix: chat owns the drawer, one-line mock, resize drag --- */
+/* Drawer open: fox hides so chat gets the full window height (the
+   168px fox below the drawer squeezed chat and hid the last message). */
+#app.drawer #fox-btn{display:none}
+#app.drawer{padding:6px}
+#app.drawer #drawer{max-height:none;height:100%;margin-bottom:0;position:relative}
+/* Idle card compact: one slim status block, chat keeps the space. */
+#idle-card{margin:8px 10px 0;padding:7px 11px;border-radius:13px}
+.idle-title{font-size:12.5px;margin-bottom:3px}
+.status-row{font-size:11.5px;padding:1px 0}
+/* Mock banner: single slim line, never a big bar. */
+#mock-banner{margin:6px 10px 0;padding:4px 10px;border-radius:999px;font-size:10.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+#chat{min-height:0;overscroll-behavior:contain}
+/* Bottom resize grip: drag down/right to grow the window. */
+#resize-handle{flex:none;height:16px;margin:0 10px 4px;display:grid;place-items:center;cursor:nwse-resize;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:8px}
+#resize-handle span{width:44px;height:4px;border-radius:99px;background:rgba(125,211,252,.4)}
+#resize-handle:hover span,#resize-handle.dragging span{background:rgba(56,189,248,.9)}
