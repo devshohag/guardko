@@ -862,14 +862,16 @@ $("pc-resume").onclick = async () => { pcSession.stopped = false; pcSession.resu
 $("pc-mode").onchange = (e) => { $("pc-mode-warning").hidden = e.target.value !== "full_pc"; };
 let pcPolling = false;
 async function pollPcCommands() {
-  if (pcPolling || !state.settingsValid || pcSession.blocked) return;
+  if (pcPolling || !state.settingsValid) return;
   pcPolling = true;
   try {
     const { commands } = await brainFetch("/v1/pc/commands/poll");
     for (const command of commands ?? []) {
       const check = validatePcCommand(command, state.settings.pcMode);
       let result;
-      if (!check.ok) {
+      if (pcSession.blocked) {
+        result = { ok: false, error: "PC paused/stopped on desktop — tap Resume, then ask again" };
+      } else if (!check.ok) {
         result = { ok: false, error: check.error };
       } else if (!invoke) {
         result = { ok: false, error: "PC actions need the desktop app" };
@@ -910,8 +912,11 @@ async function pollPcCommands() {
       await brainFetch(`/v1/pc/commands/${encodeURIComponent(command.command_id)}/result`,
         { method: "POST", body: result }).catch(() => {});
     }
-  } catch { /* Brain offline; next poll retries */ }
-  finally { pcPolling = false; }
+    if (!state.connected) { state.connected = true; render(); }
+  } catch {
+    if (state.connected) { state.connected = false; render();
+      setStatus(reconnectHint(2, state.settings.brainUrl)); }
+  } finally { pcPolling = false; }
 }
 setInterval(pollPcCommands, 2000);
 function emergencyStop() {
