@@ -39,6 +39,11 @@ struct Settings {
     /// Credential Manager plan, session-only fallback.
     #[serde(default = "default_provider")]
     provider: String,
+    /// Model picker: gemini-helium (default), Flash-Lite, or custom.
+    #[serde(default = "default_model_choice")]
+    model_choice: String,
+    #[serde(default)]
+    custom_model: String,
     #[serde(default)]
     wizard_done: bool,
     /// Talking mode: quiet wake-word listening for `assistant_name`,
@@ -69,6 +74,18 @@ struct Settings {
 }
 fn default_pc_mode() -> String { "isolated".into() }
 fn default_provider() -> String { "gemini".into() }
+fn default_model_choice() -> String { "gemini-helium".into() }
+fn normalize_model_choice(raw: &str) -> String {
+    match raw { "gemini-helium" | "gemini-3.5-flash-lite" | "custom" => raw.into(),
+        _ => default_model_choice() }
+}
+fn normalize_custom_model(raw: &str) -> String { raw.trim().chars().take(128).collect() }
+fn valid_custom_model(raw: &str) -> bool {
+    let m = normalize_custom_model(raw);
+    !m.is_empty() && m.len() <= 128
+        && m.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+}
 /// Wizard provider allowlist; anything else normalizes to Gemini.
 fn normalize_provider(raw: &str) -> String {
     match raw { "gemini" | "claude" | "openai" | "groq" | "deepseek" => raw.into(),
@@ -97,6 +114,8 @@ impl Default for Settings {
             voice_lang: default_voice_lang(),
             pc_mode: default_pc_mode(),
             provider: default_provider(),
+            model_choice: default_model_choice(),
+            custom_model: String::new(),
             wizard_done: false,
             talking_mode: false,
             assistant_name: default_assistant_name(),
@@ -274,6 +293,8 @@ fn get_settings(app: AppHandle) -> Settings {
         settings.pc_mode = default_pc_mode();
     }
     settings.provider = normalize_provider(&settings.provider);
+    settings.model_choice = normalize_model_choice(&settings.model_choice);
+    settings.custom_model = normalize_custom_model(&settings.custom_model);
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
     settings
 }
@@ -292,6 +313,13 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     }
     if normalize_provider(&settings.provider) != settings.provider {
         return Err("provider must be gemini, claude, openai, groq, or deepseek".into());
+    }
+    if normalize_model_choice(&settings.model_choice) != settings.model_choice {
+        return Err("model must be gemini-helium, gemini-3.5-flash-lite, or custom".into());
+    }
+    settings.custom_model = normalize_custom_model(&settings.custom_model);
+    if settings.model_choice == "custom" && !valid_custom_model(&settings.custom_model) {
+        return Err("custom model must be a plain model id".into());
     }
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
     settings.settings_error = None;
@@ -604,7 +632,8 @@ pub fn run() {
 mod tests {
     use super::{
         anchor_from, emergency_stop_shortcut, pending_ready, should_persist_anchor, talk_shortcut,
-        normalize_assistant_name, normalize_provider, validate_brain_url,
+        normalize_assistant_name, normalize_model_choice, normalize_provider,
+        valid_custom_model, validate_brain_url,
         Settings, POSITION_DEBOUNCE,
     };
     use std::time::{Duration, Instant};
@@ -619,6 +648,12 @@ mod tests {
         assert_eq!(normalize_provider("groq"), "groq");
         assert_eq!(normalize_provider("ollama"), "gemini");
         assert_eq!(normalize_provider(""), "gemini");
+        assert_eq!(d.model_choice, "gemini-helium");
+        assert_eq!(old.model_choice, "gemini-helium");
+        assert_eq!(normalize_model_choice("custom"), "custom");
+        assert_eq!(normalize_model_choice("unknown"), "gemini-helium");
+        assert!(valid_custom_model("my-model"));
+        assert!(!valid_custom_model("bad model!"));
     }
     #[test]
     fn settings_defaults_talking_mode_and_name() {

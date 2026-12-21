@@ -24,8 +24,9 @@ import type { FetchImpl } from "./httpClient.js";
 import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
 import type { ChatMessage } from "./state.js";
 
-/** Free-tier friendly default (500 RPD); override with GEMINI_MODEL. */
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+/** Standard default; free limits are per project. Override with GEMINI_MODEL. */
+export const DEFAULT_GEMINI_MODEL = "gemini-helium";
+export const GEMINI_FLASH_LITE_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 export const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
 /** Cloud TTS (Bangla etc. when Windows has no matching voice).
@@ -113,7 +114,7 @@ export interface LlmRouterLike {
   readonly mock: boolean;
   readonly model: string;
   /** Optional wizard BYO-key session config (ApiRouter only). */
-  configureSession?(input: { provider: string; apiKey: string }):
+  configureSession?(input: { provider: string; apiKey?: string; model?: string }):
     Record<string, unknown>;
   reply(input: {
     readonly history: readonly ChatMessage[];

@@ -572,11 +572,18 @@ test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   assert.equal(w.validateApiKey("claude", "sk-ant-" + "x".repeat(20)).ok, true);
   assert.equal(w.validateKellaKey("").skipped, true);
   assert.equal(w.validateMail("bad").ok, false);
-  const saved = w.wizardSettings({ voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", apiKey:"SECRET", kellaKey:"SECRET2" });
-  assert.deepEqual(saved, { voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", wizardDone:true });
+  assert.equal(w.DEFAULT_MODEL, "gemini-helium");
+  assert.deepEqual(w.MODEL_CHOICES.map((m) => m.id), ["gemini-helium", "gemini-3.5-flash-lite", "custom"]);
+  assert.equal(w.resolveModel("gemini-3.5-flash-lite", ""), "gemini-3.5-flash-lite");
+  assert.equal(w.resolveModel("custom", " my-model "), "my-model");
+  assert.equal(w.validateModel("custom", "bad model!").ok, false);
+  assert.equal(w.normalizeModelChoice("unknown"), "gemini-helium");
+  const saved = w.wizardSettings({ voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", modelChoice:"custom", customModel:" my-model ", apiKey:"SECRET", kellaKey:"SECRET2" });
+  assert.deepEqual(saved, { voiceLang:"bn-BD", pcMode:"full_pc", provider:"groq", modelChoice:"custom", customModel:"my-model", wizardDone:true });
   assert.ok(!JSON.stringify(saved).includes("SECRET"));
   const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
   assert.match(html, /id="wizard"/); assert.match(html, /wiz-test-key/); assert.match(html, /wiz-kella/);
+  assert.match(html, /id="settings-model"/); assert.match(html, /id="settings-custom-model"/); assert.match(html, /id="wiz-model"/);
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
   assert.match(main, /needsWizard/); assert.ok(!/localStorage\.setItem\([^)]*apiKey/.test(main));
   // Gemini Step6: key wired to Brain session config, Kella honest, CV chunked 5MB.
@@ -594,6 +601,8 @@ test("Step6 wizard: steps, BYO key, secrets never persisted", async () => {
   assert.match(rust, /provider: default_provider\(\)/);
   assert.match(rust, /wizard_done: false/);
   assert.match(rust, /normalize_provider/);
+  assert.match(rust, /model_choice: default_model_choice\(\)/);
+  assert.match(rust, /valid_custom_model/);
 });
 
 import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "../src/logic/conversation.mjs";

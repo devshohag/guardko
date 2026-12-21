@@ -563,6 +563,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
         const summary = llm.configureSession({
           provider: typeof b.provider === "string" ? b.provider : "",
           apiKey: typeof b.api_key === "string" ? b.api_key : "",
+          model: typeof b.model === "string" ? b.model : "",
         });
         return sendJson(res, 200, { configured: true, ...summary });
       } catch (e) {

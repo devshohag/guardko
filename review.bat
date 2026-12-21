@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 
-set "MODEL=gemini-3.5-flash-lite"
+set "MODEL=gemini-helium"
 if /I "%~1"=="strict" set "MODEL=gemini-3.8-flash"
 if /I "%~1"=="final" set "MODEL=gemini-3.8-flash"
 
