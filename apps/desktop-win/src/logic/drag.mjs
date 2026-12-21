@@ -93,3 +93,16 @@ export function attachDrag(el, { onClick = null, startDragging = null, windowTar
   });
   return { reset };
 }
+
+/** Drawer resize bounds (logical px), mirrored in Rust + tauri.conf. */
+export const DRAWER_MIN = { width: 320, height: 420 };
+export const DRAWER_MAX = { width: 560, height: 920 };
+export const DRAWER_DEFAULT = { width: 380, height: 560 };
+export function clampDrawerSize(width, height) {
+  const w = Number.isFinite(width) ? width : DRAWER_DEFAULT.width;
+  const h = Number.isFinite(height) ? height : DRAWER_DEFAULT.height;
+  return {
+    width: Math.min(DRAWER_MAX.width, Math.max(DRAWER_MIN.width, Math.round(w))),
+    height: Math.min(DRAWER_MAX.height, Math.max(DRAWER_MIN.height, Math.round(h))),
+  };
+}

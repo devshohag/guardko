@@ -33,3 +33,9 @@ export class ChatStore {
     catch { return new ChatStore(); }
   }
 }
+
+/** True when the chat view is at/near the bottom, so a re-render may
+ *  stick to the newest message without yanking a reader of history. */
+export function isNearBottom({ scrollTop = 0, scrollHeight = 0, clientHeight = 0 } = {}, threshold = 90) {
+  return scrollHeight - clientHeight - scrollTop <= threshold;
+}
