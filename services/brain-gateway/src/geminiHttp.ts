@@ -31,7 +31,28 @@ export interface GeminiGenerateInput {
   readonly generationConfig?: JsonRecord;
 }
 
+const TRANSIENT_HTTP = /Gemini HTTP (429|500|502|503|504)\b/;
+/** One retry on transient provider failure (429/5xx) inside the
+ *  caller's timeout budget — a single quota/overload blip must not
+ *  surface as "AI model fail" while the next message works. */
 export async function generateGeminiContent(
+  input: GeminiGenerateInput,
+): Promise<{ content: JsonRecord; parts: JsonRecord[] }> {
+  const started = Date.now();
+  try {
+    return await generateOnce(input);
+  } catch (error) {
+    const remaining = input.timeoutMs - (Date.now() - started);
+    if (!TRANSIENT_HTTP.test(safeErrorMessage(error)) || remaining < 1_500) {
+      throw error;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(700, remaining / 4)));
+    return generateOnce({ ...input,
+      timeoutMs: Math.max(1_000, input.timeoutMs - (Date.now() - started)) });
+  }
+}
+
+async function generateOnce(
   input: GeminiGenerateInput,
 ): Promise<{ content: JsonRecord; parts: JsonRecord[] }> {
   const url =
