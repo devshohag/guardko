@@ -58,7 +58,7 @@ export type ToolExecutor<T> = (action: ActionContract) => Promise<T> | T;
  *  audited) — create_folder / open_app need NO Confirm card.
  *  Confirm stays for send/apply/git_push/delete/payment and every
  *  other CONFIRMED tool/action (click/type/fill/upload/git_*). */
-export const AUTO_PC_ACTIONS: ReadonlySet<string> = new Set(["create_folder", "open_app", "open_folder", "write_note"]);
+export const AUTO_PC_ACTIONS: ReadonlySet<string> = new Set(["create_folder", "open_app", "open_folder", "write_note", "undo_file"]);
 export function effectiveRisk(tool: ToolDefinition, params: Readonly<Record<string, unknown>>): string {
   if (tool.id === "pc.action" && AUTO_PC_ACTIONS.has(String(params.action ?? ""))) return "LOGGED";
   return tool.risk;

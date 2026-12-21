@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note"] as const;
+export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note", "trash_file", "undo_file"] as const;
 export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"] as const;
 const BROWSER_APPS = ["edge", "chrome", "firefox"];
 export type PcAction = typeof PC_ACTIONS[number];
@@ -33,7 +33,8 @@ export function coord(v: unknown): number | null {
   return null;
 }
 /** Normalize coord params to numbers for the desktop (Rust f64). */
-const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads", "create_folder", "open_folder", "write_note"]);
+const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads", "create_folder", "open_folder", "write_note", "trash_file", "undo_file"]);
+export const SEMANTIC_ROLES = ["button","link","textbox","searchbox","checkbox","radio","combobox","tab","menuitem"] as const;
 export function effectivePcMode(toolId: string, p: Record<string, unknown>): string {
   if (p.mode !== undefined) return String(p.mode);
   const action = toolId === "pc.read" ? "read" : String(p.action ?? "");
@@ -61,12 +62,12 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
     if (u.username || u.password) return "url must not contain credentials";
     if (/(settings\.json|\.env\b|credentials)/i.test(u.pathname)) return "secret path blocked";
   }
-  for (const k of ["selector", "element_name", "text", "key"]) {
+  for (const k of ["selector", "element_name", "element_role", "placeholder", "text", "key"]) {
     if (p[k] !== undefined && (typeof p[k] !== "string" || (p[k] as string).length > 2000)) return `${k} invalid`;
   }
   // Secret-field hard block: never fill/type into secret fields, never
   // type secret-looking values, never read secret fields.
-  const target = `${String(p.selector ?? "")} ${String(p.element_name ?? "")}`;
+  const target = `${String(p.selector ?? "")} ${String(p.element_name ?? "")} ${String(p.placeholder ?? "")}`;
   if (["fill", "type", "read"].includes(action as string) && SECRET_RE.test(target)) {
     return "secret field blocked";
   }
@@ -136,7 +137,17 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
       !(coord(p.x) !== null && coord(p.y) !== null) && !p.element_name) {
     return "full_pc click requires x/y or element_name";
   }
-  if (action === "fill" && (!p.selector || typeof p.text !== "string")) return "fill requires selector + text";
+  if (p.element_role !== undefined && !SEMANTIC_ROLES.includes(p.element_role as typeof SEMANTIC_ROLES[number])) return "element_role not in allowlist";
+  if ((action === "trash_file" || action === "undo_file")) {
+    if (mode !== "full_pc") return `${action} requires full_pc mode (user opt-in in desktop settings)`;
+    if (action === "trash_file") {
+      const folder = String(p.folder ?? "");
+      if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/.test(folder) || folder.includes("..") ||
+          /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i.test(folder) ||
+          /^[A-Za-z]:\\$/.test(folder)) return "folder must be an absolute non-system file/folder path to trash (no ..)";
+    }
+  }
+  if (action === "fill" && ((!p.selector && !p.element_name && !p.placeholder) || typeof p.text !== "string")) return "fill requires selector/element_name/placeholder + text";
   if (action === "type" && typeof p.text !== "string") return "type requires text";
   if (action === "key" && !/^(Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|ctrl\+[a-z]|alt\+Tab)$/.test(String(p.key ?? ""))) {
     return "key not in allowlist";

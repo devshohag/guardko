@@ -122,7 +122,7 @@ function pendingDedupeKey(action: ActionContract): string {
   // Mode omitted vs explicit full_pc for full-PC-only typed actions
   // is the same action (desktop still enforces opt-in).
   if (action.tool_id === "pc.action" && !params.mode &&
-      ["create_folder", "open_app", "open_folder", "write_note", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"].includes(params.action ?? "")) {
+      ["create_folder", "open_app", "open_folder", "write_note", "trash_file", "undo_file", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"].includes(params.action ?? "")) {
     params.mode = "full_pc";
   }
   return `${action.tool_id}\n${JSON.stringify(params)}`;

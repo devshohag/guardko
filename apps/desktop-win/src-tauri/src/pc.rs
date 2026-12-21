@@ -21,6 +21,8 @@ pub struct PcAction {
     #[serde(default)] pub url: Option<String>,
     #[serde(default)] pub selector: Option<String>,
     #[serde(default)] pub element_name: Option<String>,
+    #[serde(default)] pub element_role: Option<String>,
+    #[serde(default)] pub placeholder: Option<String>,
     #[serde(default)] pub text: Option<String>,
     #[serde(default)] pub key: Option<String>,
     #[serde(default)] pub x: Option<f64>,
@@ -38,7 +40,7 @@ pub struct PcAction {
 pub struct PcOutcome { pub ok: bool, pub output: serde_json::Value }
 
 fn secret_target(a: &PcAction) -> bool {
-    let t = format!("{} {}", a.selector.as_deref().unwrap_or(""), a.element_name.as_deref().unwrap_or(""))
+    let t = format!("{} {} {}", a.selector.as_deref().unwrap_or(""), a.element_name.as_deref().unwrap_or(""), a.placeholder.as_deref().unwrap_or(""))
         .to_ascii_lowercase();
     ["password", "passwd", "otp", "cvv", "cvc", "card-number", "card number",
      "secret", "token", "api-key", "api key", "credential", "pin"]
@@ -48,10 +50,10 @@ fn validate(a: &PcAction, settings_mode: &str) -> Result<(), String> {
     if a.mode == "full_pc" && settings_mode != "full_pc" {
         return Err("full PC mode is off in desktop settings".into());
     }
-    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note"].contains(&a.action.as_str()) {
+    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note", "trash_file", "undo_file"].contains(&a.action.as_str()) {
         return Err("typed action not in allowlist".into());
     }
-    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.action == "create_folder" || a.action == "open_folder" || a.action == "write_note" || a.read_query.is_some())
+    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.action == "create_folder" || a.action == "open_folder" || a.action == "write_note" || a.action == "trash_file" || a.action == "undo_file" || a.read_query.is_some())
         && a.mode != "full_pc" {
         return Err("this action needs full PC mode (opt-in in settings)".into());
     }
@@ -115,20 +117,30 @@ fn isolated(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
             "verified": true, "verification": "window_url_readback",
             "note": "title/url only; page text is untrusted and secret fields are never read" }) }),
         "click" => format!(
-            "(()=>{{const sel={};const name={};let el=sel?document.querySelector(sel):null;\
-             if(!el&&name)el=[...document.querySelectorAll('a,button,[role=button],input[type=submit]')]\
-             .find(e=>(e.innerText||e.value||'').trim().toLowerCase()===name.toLowerCase());\
-             if(!el)return;const label=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim();\
-             if(name&&label.toLowerCase()!==name.toLowerCase())return;\
+            "(()=>{{const sel={};const name=({}).toLowerCase();const role=({}).toLowerCase();\
+             const label=e=>((e.getAttribute&&e.getAttribute('aria-label'))||e.innerText||e.value||e.title||'').trim().toLowerCase();\
+             const roleOf=e=>((e.getAttribute&&e.getAttribute('role'))||({{A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox'}}[e.tagName]||'')).toLowerCase();\
+             let el=sel?document.querySelector(sel):null;\
+             if(!el)el=[...document.querySelectorAll('a,button,[role],input,textarea,select,[tabindex]')]\
+             .find(e=>(!role||roleOf(e)===role)&&(!name||label(e)===name));\
+             if(!el)return;if(name&&label(el)!==name)return;\
              if((el.type||'').toLowerCase()==='password')return;el.click();}})()",
-            js_string(&a.selector), js_string(&a.element_name)),
+            js_string(&a.selector), js_string(&a.element_name), js_string(&a.element_role)),
         "fill" => format!(
-            "(()=>{{const el=document.querySelector({});if(!el)return;\
-             const t=(el.type||'').toLowerCase();const n=((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')).toLowerCase();\
-             if(t==='password'||/otp|cvv|card|pin|secret|token/.test(n))return;\
-             el.focus();el.value={};el.dispatchEvent(new Event('input',{{bubbles:true}}));\
+            "(()=>{{const sel={};const name=({}).toLowerCase();const ph=({}).toLowerCase();const role=({}).toLowerCase();\
+             const label=e=>((e.getAttribute&&e.getAttribute('aria-label'))||e.placeholder||e.name||e.id||'').trim().toLowerCase();\
+             const roleOf=e=>((e.getAttribute&&e.getAttribute('role'))||({{INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox'}}[e.tagName]||'')).toLowerCase();\
+             let el=sel?document.querySelector(sel):null;\
+             if(!el)el=[...document.querySelectorAll('input,textarea,select,[contenteditable=true]')]\
+             .find(e=>(!role||roleOf(e)===role)&&(!ph||(e.placeholder||'').toLowerCase()===ph)&&(!name||label(e)===name||label(e).includes(name)));\
+             if(!el)return;const ty=(el.type||'').toLowerCase();\
+             const n=((el.name||'')+' '+(el.id||'')+' '+(el.autocomplete||'')+' '+(el.placeholder||'')).toLowerCase();\
+             if(ty==='password'||/otp|cvv|card|pin|secret|token/.test(n))return;\
+             el.focus();if('value' in el)el.value={};else el.textContent={};\
+             el.dispatchEvent(new Event('input',{{bubbles:true}}));\
              el.dispatchEvent(new Event('change',{{bubbles:true}}));}})()",
-            js_string(&a.selector), js_string(&a.text)),
+            js_string(&a.selector), js_string(&a.element_name), js_string(&a.placeholder),
+            js_string(&a.element_role), js_string(&a.text), js_string(&a.text)),
         "scroll" => format!("window.scrollBy(0,{})", a.delta_y.unwrap_or(600.0).clamp(-5000.0, 5000.0)),
         "key" => format!(
             "document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:{},bubbles:true}}))",
@@ -280,6 +292,24 @@ fn open_app(a: &PcAction) -> Result<PcOutcome, String> {
         "powerpoint" => vec![format!(r"{pf}\Microsoft Office\root\Office16\POWERPNT.EXE"), "POWERPNT.EXE".into()],
         _ => return Err("app not in allowlist".into()),
     };
+    // Raise-don't-duplicate: already running + no URL/folder to
+    // show -> do not spawn a second instance.
+    if a.url.is_none() && a.folder.is_none() {
+        let exe_name = match app { "edge"=>"msedge.exe","chrome"=>"chrome.exe","firefox"=>"firefox.exe",
+            "notepad"=>"notepad.exe","calculator"=>"CalculatorApp.exe","explorer"=>"explorer.exe",
+            "vscode"=>"Code.exe","word"=>"WINWORD.EXE","excel"=>"EXCEL.EXE","powerpoint"=>"POWERPNT.EXE",_=>"" };
+        if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("IMAGENAME eq {exe_name}"), "/FO", "CSV", "/NH"]).output() {
+            if String::from_utf8_lossy(&out.stdout).to_ascii_lowercase()
+                .contains(&exe_name.to_ascii_lowercase()) {
+                return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                    "mode": "full_pc", "action": "open_app", "app": app,
+                    "opened": false, "already_running": true, "verified": true,
+                    "verification": "process_running_readback",
+                    "note": "already running; not duplicated" }) });
+            }
+        }
+    }
     let url = a.url.as_deref().filter(|u| ["edge", "chrome", "firefox"].contains(&app));
     let folder_arg = if app == "explorer" { a.folder.as_deref() } else { None };
     let mut last_err = String::new();
@@ -498,6 +528,55 @@ fn write_note(a: &PcAction) -> Result<PcOutcome, String> {
         "path": path.to_string_lossy(), "size_bytes": size,
         "verified": true, "verification": "file_size_readback" }) })
 }
+
+/// Typed trash_file/undo_file: move to sibling .guardko-trash with
+/// a manifest, never hard delete; undo restores the latest entry.
+fn trash_file(a: &PcAction) -> Result<PcOutcome, String> {
+    let src = std::path::PathBuf::from(a.folder.as_deref().unwrap_or(""));
+    let parent = src.parent().ok_or("path has no parent")?.to_path_buf();
+    let name = src.file_name().ok_or("path has no name")?.to_string_lossy().to_string();
+    if !src.exists() { return Err(format!("not found: {}", src.display())); }
+    if parent.to_string_lossy().len() <= 3 { return Err("refusing to trash a drive root item".into()); }
+    let trash = parent.join(".guardko-trash");
+    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0);
+    let dest = trash.join(format!("{stamp}-{name}"));
+    std::fs::rename(&src, &dest).map_err(|e| format!("could not trash: {e}"))?;
+    let manifest = trash.join("manifest.jsonl");
+    let line = serde_json::json!({"from": src.to_string_lossy(), "to": dest.to_string_lossy()}).to_string();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&manifest)
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "{line}").map_err(|e| e.to_string())?;
+    let verified = !src.exists() && dest.exists();
+    Ok(PcOutcome { ok: true, output: serde_json::json!({
+        "mode": "full_pc", "action": "trash_file", "from": src.to_string_lossy(),
+        "trashed_to": dest.to_string_lossy(), "verified": verified,
+        "verification": "exists_readback", "undo": "undo_file restores this" }) })
+}
+fn undo_file(a: &PcAction) -> Result<PcOutcome, String> {
+    // Search named folder's trash, else D:\.guardko-trash.
+    let base = a.folder.as_deref().map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"D:\"));
+    let trash = if base.file_name().map(|n| n == ".guardko-trash").unwrap_or(false) { base }
+        else { base.join(".guardko-trash") };
+    let manifest = trash.join("manifest.jsonl");
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|_| "nothing to undo (no trash manifest)".to_string())?;
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last = lines.pop().ok_or("nothing to undo")?;
+    let v: serde_json::Value = serde_json::from_str(last).map_err(|e| e.to_string())?;
+    let from = v["from"].as_str().ok_or("manifest corrupt")?;
+    let to = v["to"].as_str().ok_or("manifest corrupt")?;
+    if std::path::Path::new(from).exists() { return Err(format!("{from} already exists; not overwriting")); }
+    std::fs::rename(to, from).map_err(|e| format!("could not restore: {e}"))?;
+    std::fs::write(&manifest, lines.join("\n")).map_err(|e| e.to_string())?;
+    Ok(PcOutcome { ok: true, output: serde_json::json!({
+        "mode": "full_pc", "action": "undo_file", "restored": from,
+        "verified": std::path::Path::new(from).exists(),
+        "verification": "exists_readback" }) })
+}
 fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     #[cfg(not(windows))]
     { let _ = (app, a); Err("full PC mode is Windows-only".into()) }
@@ -511,6 +590,8 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
         if a.action == "open_app" { return open_app(a); }
         if a.action == "create_folder" { return create_folder(a); }
         if a.action == "write_note" { return write_note(a); }
+        if a.action == "trash_file" { return trash_file(a); }
+        if a.action == "undo_file" { return undo_file(a); }
         if a.action == "open_folder" {
             let dir = git_folder(a)?;
             let mut open = a.clone();
@@ -619,7 +700,7 @@ mod tests {
     fn act(mode: &str, action: &str) -> PcAction {
         PcAction { mode: mode.into(), action: action.into(), url: None, selector: None,
             element_name: None, text: None, key: None, x: None, y: None, delta_y: None, app: None, read_query: None,
-            folder: None, commit_message: None, remote_url: None, branch: None, filename: None }
+            folder: None, commit_message: None, remote_url: None, branch: None, filename: None, element_role: None, placeholder: None }
     }
     #[test]
     fn full_pc_requires_opt_in_and_secret_blocked() {

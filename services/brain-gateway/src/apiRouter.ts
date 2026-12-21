@@ -47,6 +47,7 @@ import {
 } from "./llmGemini.js";
 import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
 import { liveModelsFromEnv } from "./realtimeSession.js";
+import { parseOpenAppIntent } from "./appMatch.js";
 import {
   clarificationQuestion,
   repairSpeechText,
@@ -449,6 +450,9 @@ export class ApiRouter {
       };
     }
     // Tier 0 open-Gmail: deterministic tool call, never a refusal.
+    if (parseMailDetailIntent(message) && /(report|detail|রিপোর্ট|ডিটেইল)/i.test(message)) {
+      return this.#mailDetail(message, input.executeTool);
+    }
     const gmail = parseOpenGmailIntent(message, input.history);
     if (gmail) return this.#openGmail(message, gmail, input.executeTool);
     if (parseMailDetailIntent(message)) {
@@ -456,6 +460,8 @@ export class ApiRouter {
     }
     const browser = parseOpenBrowserIntent(message);
     if (browser) return this.#openBrowser(message, browser.app, input.executeTool);
+    const openApp = parseOpenAppIntent(message);
+    if (openApp) return this.#openBrowser(message, openApp.app, input.executeTool);
     if (parseReportIntent(message)) return this.#report(message, input.executeTool);
     const folder = parseCreateFolderIntent(message);
     if (folder) return this.#createFolder(message, folder.folder, input.executeTool);
@@ -579,7 +585,7 @@ export class ApiRouter {
     const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
     const needs = response.needs_approval === true || decision === "NEEDS_APPROVAL";
     const failed = !needs && (response.success === false || response.executed === false);
-    const name = app === "edge" ? "Edge" : app === "chrome" ? "Chrome" : "Firefox";
+    const name = ({edge:"Edge",chrome:"Chrome",firefox:"Firefox",notepad:"Notepad",calculator:"Calculator",explorer:"Explorer",vscode:"VS Code",word:"Word",excel:"Excel",powerpoint:"PowerPoint"} as Record<string,string>)[app] ?? app;
     return { text: needs ? `Confirm card-e tap koro, ${name} khulbe।`
       : failed ? `${name} khulte parlam na — Full PC mode on ache kina dekho।`
       : `${name} khule diyechi।`,
