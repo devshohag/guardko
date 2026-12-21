@@ -239,19 +239,28 @@ export class ApiRouter {
    *  session only. Never persisted, never logged; Brain restart
    *  returns to env config. Provider defaults replace models/base
    *  URL; timeout/budget/cache settings are preserved. */
-  configureSession(input: { provider: string; apiKey: string }):
+  configureSession(input: { provider: string; apiKey?: string; model?: string }):
     Record<string, unknown> {
     const provider = String(input.provider ?? "").trim().toLowerCase();
     if (!(LLM_PROVIDERS as readonly string[]).includes(provider)) {
       throw new Error(`provider must be one of ${LLM_PROVIDERS.join(", ")}`);
     }
-    const apiKey = String(input.apiKey ?? "").trim();
-    if (apiKey.length < 16 || apiKey.length > 512 || /\s/.test(apiKey)) {
+    const suppliedKey = String(input.apiKey ?? "").trim();
+    if (suppliedKey && (suppliedKey.length < 16 || suppliedKey.length > 512 || /\s/.test(suppliedKey))) {
       throw new Error("api_key looks invalid (16-512 chars, no spaces)");
     }
+    // Model-only change may reuse the current key only for the same
+    // provider; switching provider always needs that provider's key.
+    const apiKey = suppliedKey ||
+      (provider === this.settings.provider ? this.settings.apiKey : "");
+    if (!apiKey) {
+      throw new Error("api_key is required when switching provider or no key is configured");
+    }
     const defaults = PROVIDER_DEFAULTS[provider as LlmProviderId];
+    const smallModel = input.model?.trim()
+      ? modelId(input.model, "model") : defaults.smallModel;
     this.settings = { ...this.settings, provider: provider as LlmProviderId,
-      apiKey, smallModel: defaults.smallModel, bigModel: defaults.bigModel,
+      apiKey, smallModel, bigModel: defaults.bigModel,
       baseUrl: defaults.baseUrl, allowPrivateBase: false };
     this.provider = this.settings.provider;
     this.model = this.settings.smallModel;
