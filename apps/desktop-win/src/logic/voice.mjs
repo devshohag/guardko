@@ -14,8 +14,11 @@ export function normalizeVoiceLang(v) {
 export function resolveVoiceLang(setting, navigatorLang = "") {
   const s = normalizeVoiceLang(setting);
   if (s !== "auto") return s;
-  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(navigatorLang ?? "")
-    ? navigatorLang : "en-US";
+  // Bangla-first auto: en-US recognizers mangle Bangla speech and
+  // the wake name (live-test root cause). Cloud transcription
+  // still auto-detects English; bn-BD is only the bias hint.
+  void navigatorLang;
+  return "bn-BD";
 }
 const BANGLISH = /\b(bro|bhai|vai|ami|tumi|kemon|acho|ache|koro|korbo|bolo|bolte|shuno|sunno|dekho|ki|keno|kothay|hobe|hoise|lagbe|chai|parbo|parina|thik|bhalo|vhalo|ekhon|ajke|kalke|dhonnobad)\b/i;
 /** Detect reply language for TTS: Bangla script or Banglish -> bn-BD. */
