@@ -47,10 +47,10 @@ fn validate(a: &PcAction, settings_mode: &str) -> Result<(), String> {
     if a.mode == "full_pc" && settings_mode != "full_pc" {
         return Err("full PC mode is off in desktop settings".into());
     }
-    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"].contains(&a.action.as_str()) {
+    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder"].contains(&a.action.as_str()) {
         return Err("typed action not in allowlist".into());
     }
-    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.read_query.is_some())
+    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.action.starts_with("git_") || a.action == "create_folder" || a.read_query.is_some())
         && a.mode != "full_pc" {
         return Err("this action needs full PC mode (opt-in in settings)".into());
     }
@@ -412,6 +412,38 @@ fn git_tool(a: &PcAction) -> Result<PcOutcome, String> {
     }
 }
 
+/// Typed create_folder: absolute Windows path only, no shell.
+/// System folders blocked; existing folder reported, a file at the
+/// path is never overwritten. Confirm card already gated this.
+fn create_folder(a: &PcAction) -> Result<PcOutcome, String> {
+    let f = a.folder.as_deref().unwrap_or("");
+    let bytes = f.as_bytes();
+    let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':' && bytes[2] == b'\\';
+    let lower = f.to_ascii_lowercase();
+    if !drive || f.len() > 240 || f.contains("..")
+        || f.contains(['<', '>', '"', '|', '?', '*', '\n', '\r'])
+        || f.ends_with(['\\', '.', ' '])
+        || ["\\windows\\", "\\program files\\", "\\program files (x86)\\", "\\programdata\\"]
+            .iter().any(|s| lower.contains(s))
+        || lower.ends_with("\\windows") {
+        return Err("folder must be an absolute Windows path to create (not system, no ..)".into());
+    }
+    let path = std::path::PathBuf::from(f);
+    if path.is_dir() {
+        return Ok(PcOutcome { ok: true, output: serde_json::json!({
+            "mode": "full_pc", "action": "create_folder", "folder": f,
+            "created": false, "already_exists": true }) });
+    }
+    if path.exists() {
+        return Err(format!("a file already exists at {f}; refusing to overwrite"));
+    }
+    std::fs::create_dir_all(&path).map_err(|e| format!("could not create {f}: {e}"))?;
+    Ok(PcOutcome { ok: true, output: serde_json::json!({
+        "mode": "full_pc", "action": "create_folder", "folder": f,
+        "created": true, "already_exists": false }) })
+}
+
 fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     #[cfg(not(windows))]
     { let _ = (app, a); Err("full PC mode is Windows-only".into()) }
@@ -423,6 +455,7 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
             return isolated(app, a);
         }
         if a.action == "open_app" { return open_app(a); }
+        if a.action == "create_folder" { return create_folder(a); }
         if a.action.starts_with("git_") || a.read_query.as_deref() == Some("git_status") {
             return git_tool(a);
         }
@@ -546,5 +579,10 @@ mod tests {
         assert!(git_folder(&g).is_err()); // not a real folder in test env
         let mut sys = act("full_pc", "git_init"); sys.folder = Some(r"C:\Windows\System32".into());
         assert!(git_folder(&sys).is_err());
+        let mut cf = act("full_pc", "create_folder"); cf.folder = Some(r"D:\guardko-test".into());
+        assert!(validate(&cf, "full_pc").is_ok());
+        assert!(validate(&cf, "isolated").is_err());
+        let mut cfs = act("full_pc", "create_folder"); cfs.folder = Some(r"C:\Windows\evil".into());
+        assert!(create_folder(&cfs).is_err());
     }
 }
