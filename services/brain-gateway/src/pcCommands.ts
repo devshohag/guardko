@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads"] as const;
+export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"] as const;
 export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"] as const;
 const BROWSER_APPS = ["edge", "chrome", "firefox"];
 export type PcAction = typeof PC_ACTIONS[number];
@@ -76,9 +76,28 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
     const name = String(p.element_name ?? "");
     if (!/^[^\\/:*?"<>|]+\.pdf$/i.test(name)) return "element_name must be the exact Downloads PDF filename (from pc.read read_query=downloads_first_pdf)";
   }
+  const gitAction = typeof action === "string" && action.startsWith("git_");
+  if (gitAction || p.read_query === "git_status") {
+    if (mode !== "full_pc") return "git tools require full_pc mode (user opt-in in desktop settings)";
+    const folder = String(p.folder ?? "");
+    if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/.test(folder) || folder.includes("..") ||
+        /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i.test(folder)) {
+      return "folder must be an absolute Windows project path (not a system folder, no ..)";
+    }
+    if (action === "git_commit" && !/^[^\r\n\0]{1,200}$/.test(String(p.commit_message ?? ""))) {
+      return "git_commit requires commit_message (single line, <=200 chars)";
+    }
+    if (p.remote_url !== undefined &&
+        !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~%\/-]+$/.test(String(p.remote_url))) {
+      return "remote_url must be https without credentials (git credential manager handles login)";
+    }
+    if (p.branch !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(String(p.branch))) {
+      return "branch invalid";
+    }
+  }
   if (p.read_query !== undefined) {
-    if (toolId !== "pc.read" || p.read_query !== "downloads_first_pdf") return "read_query must be downloads_first_pdf on pc.read";
-    if (mode !== "full_pc") return "downloads_first_pdf requires full_pc mode (user opt-in in desktop settings)";
+    if (toolId !== "pc.read" || !["downloads_first_pdf", "git_status"].includes(String(p.read_query))) return "read_query must be downloads_first_pdf or git_status on pc.read";
+    if (mode !== "full_pc") return "read_query requires full_pc mode (user opt-in in desktop settings)";
   }
   if (action === "click" && mode === "isolated" && !p.selector && !p.element_name) {
     return "isolated click requires selector or element_name (pre-click verification)";
