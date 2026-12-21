@@ -144,7 +144,7 @@ export {
   DEFAULT_TASK_BUDGET_TOKENS,
   DEFAULT_TASK_MAX_API_CALLS,
   estimateTokens,
-  parseOpenGmailIntent, parseOpenBrowserIntent, parseReportIntent, parseJobsIntent,
+  parseOpenGmailIntent, parseOpenBrowserIntent, parseReportIntent, parseJobsIntent, parseCreateFolderIntent,
   llmRouterFromEnv,
   llmSettingsFromEnv,
   llmSettingsSummary,

@@ -260,14 +260,62 @@ export function parseReportIntent(message: string): boolean {
   return m.length <= 120 && /(\breport\b|রিপোর্ট)/i.test(m) &&
     /(\b(dau|dao|de|dekhao|show|give|daily|ajker|today)\b|দাও|দেখাও|আজকের)/i.test(m);
 }
-export function parseJobsIntent(message: string): { query: string } | null {
+export function parseJobsIntent(
+  message: string,
+  history: readonly { role?: string; text?: string }[] = [],
+): { query: string } | null {
   const m = message.trim();
   if (m.length > 200) return null;
-  if (!/(\b(linkedin|jobs?|chakri)\b|লিংকডইন|চাকরি)/i.test(m)) return null;
-  if (!/(\b(search|find|khujo|koro|note|summary)\b|খুঁজ|নোট)/i.test(m)) return null;
-  const query = m.replace(/linkedin|jobs?|search|find|summary|note|koro|kore|khujo|theke|ekta|amar|jonno|please|dau|dao/gi, " ")
-    .replace(/\s+/g, " ").trim();
-  return { query };
+  // Voice/Banglish mishearings from live use: "linked", "serrch",
+  // "edges theke linked open ache tui job serrch korte pari asp
+  // .net er?" must still be a job search, not a model question.
+  const jobWord = /(\b(linkedin|linked|linkdin|jobs?|chakri)\b|লিংকডইন|চাকরি)/i;
+  const actWord = /(\b(search|serrch|serch|find|khujo|koro|kore|note|summary|shortlist)\b|খুঁজ|নোট)/i;
+  if (jobWord.test(m) && actWord.test(m)) {
+    const query = m
+      .replace(/linkedin|linked|linkdin|jobs?|search|serrch|serch|find|summary|note|shortlist|koro|kore|khujo|theke|ekta|amar|jonno|please|dau|dao|edges?|open|ache|tui|korte|pari|parba|er|ki/gi, " ")
+      .replace(/[^\w#+.\s-]/g, " ").replace(/\s+/g, " ").trim();
+    return { query };
+  }
+  // Follow-up "koro / ha koro" right after a job-search question:
+  // the model asked "search korbo?", user said do it — execute,
+  // do not ask again. Query comes from that history turn.
+  if (/^(ha|hmm|ok|okay|koro|kor|yes|হ্যাঁ|করো|কর)[\s.!]*$/i.test(m)) {
+    const prev = [...history].reverse().find((h) =>
+      jobWord.test(h.text ?? "") && /(asp|\.net|c#|developer|engineer|job|chakri|চাকরি)/i.test(h.text ?? ""));
+    if (prev) {
+      const tech = (prev.text ?? "").match(/asp\s*\.?\s*net|c#|\.net|node|react|angular|python|java/i);
+      return { query: tech ? `${tech[0].replace(/\s+/g, "")} developer` : "" };
+    }
+  }
+  return null;
+}
+/** Create-folder intent (live-test fix): "local-e folder banate
+ *  paris?", "D drive-e test folder banau" must call pc.action
+ *  create_folder — the model refused ("use Explorer yourself").
+ *  Deterministic Tier 0, zero API; Confirm card gates execution.
+ *  No name/path -> folder:null, handler asks only for the name. */
+export function parseCreateFolderIntent(message: string): { folder: string | null } | null {
+  const m = message.trim();
+  if (m.length > 200) return null;
+  if (!/(\bfolder\b|\bfodler\b|ফোল্ডার)/i.test(m)) return null;
+  if (!/(banau|banao|banate|banabi|baniye|create|make|bana|বানাও|বানাতে|বানিয়ে|তৈরি)/i.test(m)) return null;
+  const explicit = m.match(/[A-Za-z]:\\[^\s"']+/);
+  if (explicit) {
+    return { folder: explicit[0].replace(/[.,;!?]+$/, "") };
+  }
+  const stop = new Set(["folder", "fodler", "banau", "banao", "banate", "create", "make",
+    "local", "drive", "paris", "parba", "koro", "kor", "ekta", "amar", "name", "nam",
+    "a", "vai", "bhai", "tui", "tumi", "ki", "please", "on", "in", "the", "e", "te"]);
+  const quoted = m.match(/["']([A-Za-z0-9][A-Za-z0-9._-]{0,60})["']/);
+  const before = m.match(/([A-Za-z0-9][A-Za-z0-9._-]{0,60})\s+(?:folder|fodler)\b/i);
+  const after = m.match(/(?:folder|fodler)\s+(?:name\s+|nam\s+)?([A-Za-z0-9][A-Za-z0-9._-]{0,60})/i);
+  const named = m.match(/([A-Za-z0-9][A-Za-z0-9._-]{0,60})\s+(?:name-e|nam-e|name|nam)\b/i);
+  const name = [quoted?.[1], named?.[1], before?.[1], after?.[1]]
+    .find((n) => n && !stop.has(n.toLowerCase()));
+  if (!name) return { folder: null };
+  const drive = (m.match(/\b([A-Za-z])\s*drive\b/i)?.[1] ?? "D").toUpperCase();
+  return { folder: `${drive}:\\${name}` };
 }
 const BIG_PATTERN =
   /\b(big model|deep think|boro model|complex|architecture|debug|analy[sz]e|compare|plan koro)\b/i;
@@ -399,7 +447,9 @@ export class ApiRouter {
     const browser = parseOpenBrowserIntent(message);
     if (browser) return this.#openBrowser(message, browser.app, input.executeTool);
     if (parseReportIntent(message)) return this.#report(message, input.executeTool);
-    const jobs = parseJobsIntent(message);
+    const folder = parseCreateFolderIntent(message);
+    if (folder) return this.#createFolder(message, folder.folder, input.executeTool);
+    const jobs = parseJobsIntent(message, input.history);
     if (jobs) return this.#jobs(message, jobs.query, input.executeTool);
     // Tier 0: deterministic local commands, zero API cost, gate-executed.
     const local = await this.#localCommand(message, input.executeTool);
@@ -521,6 +571,36 @@ export class ApiRouter {
       mock: false, tool_calls: [{ tool_id: "pc.action", decision }],
       provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
   }
+  async #createFolder(
+    message: string, folder: string | null, executeTool: LlmToolExecutor,
+  ): Promise<LlmReply> {
+    const bangla = isBanglaOrBanglish(message);
+    if (!folder) {
+      return { text: bangla
+        ? "পারব — ফোল্ডারের নামটা বলো, যেমন: D drive-এ test folder বানাও। Confirm card-এ tap করলেই বানিয়ে দেব।"
+        : "Yes — tell me the folder name, e.g. 'create test folder on D drive'. Tap Confirm and I'll create it.",
+        mock: false, tool_calls: [], provider: this.provider,
+        tier: "local", api_calls: 0, estimated_tokens: 0 };
+    }
+    const response = await executeTool("pc.action", {
+      action: "create_folder", mode: "full_pc", folder,
+    });
+    const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
+    const needs = response.needs_approval === true || decision === "NEEDS_APPROVAL";
+    const failed = !needs && (response.success === false || response.executed === false);
+    const detail = JSON.stringify(
+      redactToolResult({ ...response }, [this.settings.apiKey])).slice(0, 300);
+    return { text: needs
+      ? (bangla ? `Confirm card-এ tap করো, ${folder} ফোল্ডার বানাব।`
+        : `Tap Confirm and I'll create the folder ${folder}.`)
+      : failed
+        ? (bangla ? `${folder} ফোল্ডার বানাতে পারলাম না — ${detail}`
+          : `I couldn't create ${folder} — ${detail}`)
+        : (bangla ? `${folder} ফোল্ডার বানিয়ে দিয়েছি।`
+          : `Created the folder ${folder}.`),
+      mock: false, tool_calls: [{ tool_id: "pc.action", decision }],
+      provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
+  }
   async #report(message: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
     const response = await executeTool("assistant.daily_report", {});
     const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
@@ -549,7 +629,8 @@ export class ApiRouter {
     const mock = response.mock === true || data.mock === true;
     const lines = jobs.slice(0, 5).map((j: any, i: number) => `${i + 1}. ${j.title} — ${j.company} ${j.url}`);
     return { text: [mock ? "MOCK/DEMO — live job fetch hoy nai।" :
-      `Public remote jobs + LinkedIn search link (no LinkedIn login, no scraping) — ${query}:`,
+      jobs.length ? `Live public remote jobs + LinkedIn search link (no LinkedIn login, no scraping) — ${query}:`
+        : `Live public job APIs check korlam, ${query}-er matching listing ekhon pai nai। LinkedIn link theke nije dekho:`,
       ...lines, inner.linkedin_search_url ? `LinkedIn: ${inner.linkedin_search_url}` : "",
       inner.note_path ? `Note: ${inner.note_path}` : ""].filter(Boolean).join("\n"),
       mock, tool_calls: [{ tool_id: "jobs.search", decision }],
