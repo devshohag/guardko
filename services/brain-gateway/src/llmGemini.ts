@@ -25,7 +25,7 @@ import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js
 import type { ChatMessage } from "./state.js";
 
 /** Standard default; free limits are per project. Override with GEMINI_MODEL. */
-export const DEFAULT_GEMINI_MODEL = "gemini-helium";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FLASH_LITE_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 export const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
@@ -53,9 +53,9 @@ export const LLM_STUB_REPLY =
 const STUB_REPLY_BANGLISH =
   "আমি আছি। কিন্তু API key সেট করা নেই বলে এখন বুঝে উত্তর দিতে পারছি না — settings-এ key বসালেই কথা বলব।";
 const FALLBACK_REPLY =
-  "I couldn't connect to the brain just now. Please try again in a moment.";
+  "Brain connected, but the AI model failed. Check model/API key in Settings.";
 const FALLBACK_REPLY_BANGLISH =
-  "এখন connect করতে পারলাম না। একটু পরে আবার চেষ্টা করো।";
+  "Brain connect হয়েছে, কিন্তু AI model fail করেছে। Settings-এ model/API key check করো।";
 
 /** English default; Banglish only when the user writes Bangla/Banglish. */
 export function isBanglaOrBanglish(text: string): boolean {

@@ -246,7 +246,7 @@ describe("Gemini Step2 review fixes", () => {
     });
     assert.ok(reply.error);
     assert.equal(models.length, 1);
-    assert.match(models[0], /gemini-helium/);
+    assert.match(models[0], /gemini-3.5-flash-lite/);
   });
 
   test("English default: stub/help in English, Banglish matched", async () => {
@@ -388,7 +388,7 @@ describe("wizard session config (Step 6)", () => {
 
   test("model picker: helium default, Flash-Lite/custom session, model-only reuses same-provider key", () => {
     const r = router({ GEMINI_API_KEY: KEY }, async () => jsonResponse({}));
-    assert.equal(r.model, "gemini-helium");
+    assert.equal(r.model, "gemini-3.5-flash-lite");
     let summary = r.configureSession({ provider: "gemini", model: "gemini-3.5-flash-lite" });
     assert.equal(summary.small_model, "gemini-3.5-flash-lite");
     summary = r.configureSession({ provider: "gemini", model: "my-custom-model" });
