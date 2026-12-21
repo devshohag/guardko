@@ -164,9 +164,9 @@ export function trimSpoken(samples) {
   if (first < 0) return samples;
   let last = levels.length - 1;
   while (last > first && levels[last] <= needed) last--;
-  // Keep one piece of air each side so soft edges survive.
-  const from = Math.max(0, first - 1) * PIECE_SAMPLES;
-  const to = Math.min(samples.length, (last + 2) * PIECE_SAMPLES);
+  // Keep 60ms of air each side so soft Bangla edges survive trim.
+  const from = Math.max(0, first - 3) * PIECE_SAMPLES;
+  const to = Math.min(samples.length, (last + 4) * PIECE_SAMPLES);
   return samples.subarray(from, to);
 }
 
