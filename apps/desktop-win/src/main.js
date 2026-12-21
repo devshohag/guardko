@@ -9,6 +9,7 @@ import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pic
 import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
+import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
 import { dismissPending } from "./logic/dismissPending.mjs";
@@ -234,7 +235,7 @@ async function refreshState() {
   try {
     await brainFetch("/v1/desktop/heartbeat", { method: "POST", body: {} }).catch(() => {});
     state.character = normalizeCharacterState(await brainFetch("/v1/character/state"));
-    state.connected = true;
+    if (!state.connected) { state.connected = true; flushQueuedChat(); }
   } catch { state.connected = false; }
   render();
 }
@@ -256,19 +257,20 @@ async function streamLoop(gen) {
       state.abort = ctrl;
       const res = await brain.fetchStream(ctrl.signal);
       if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`);
-      state.connected = true; attempt = 0; render();
+      state.connected = true; attempt = 0; render(); flushQueuedChat();
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       const parser = new SseParser();
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await Promise.race([reader.read(),
+          sleep(STREAM_STALL_MS).then(() => { throw new Error("stream stalled — no heartbeat"); })]);
         if (done || gen !== state.generation) break;
         for (const ev of parser.feed(decoder.decode(value, { stream: true }))) onStreamEvent(ev);
       }
     } catch (err) {
       if (gen !== state.generation) return;
       state.connected = false; render();
-      setStatus(`Brain disconnected, retrying… (${redact(err.message, state.settings.brainToken)})`);
+      setStatus(`${reconnectHint(attempt, state.settings.brainUrl)} (${redact(err.message, state.settings.brainToken)})`);
     }
     if (gen !== state.generation) return;
     await refreshState(); // polling fallback between reconnects
@@ -320,16 +322,46 @@ async function cancelPending(id) {
   render();
   await refreshState();
 }
-async function sendChat(text, { speakReply = true } = {}) {
+const queuedChat = [];
+let flushingChat = false;
+async function flushQueuedChat() {
+  if (flushingChat || !queuedChat.length) return;
+  flushingChat = true;
+  try { while (queuedChat.length) { const q = queuedChat[0];
+    const r = await sendChat(q.text, { speakReply: q.speakReply, clientMessageId: q.id, fromQueue: true });
+    if (!r) break; queuedChat.shift(); } }
+  finally { flushingChat = false; }
+}
+async function sendChat(text, { speakReply = true, clientMessageId = newClientMessageId(), fromQueue = false } = {}) {
   try { assertSettingsValid(state.settingsValid); }
   catch (err) { showError(err); $("settings").hidden = false; openDrawer(); return; }
   const op = state.ops.begin("chat"); state.working = true; render();
   try {
-    const data = await brainFetch("/v1/chat", { method: "POST", body: { message: text }, signal: op.signal });
-    if (!op.isCurrent()) return;
-    state.chat.merge([data.message, data.reply], { overwrite: true }); persistChat();
-    if (speakReply) await speak(data.reply?.text, data.reply?.id);
-    return data.reply;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const data = await brainFetch("/v1/chat", { method: "POST",
+          body: { message: text, client_message_id: clientMessageId }, signal: op.signal });
+        if (!op.isCurrent()) return;
+        state.connected = true;
+        state.chat.merge([data.message, data.reply], { overwrite: true }); persistChat();
+        if (speakReply) await speak(data.reply?.text, data.reply?.id);
+        return data.reply;
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        if (!isNetworkError(err) || attempt >= CHAT_RETRY_ATTEMPTS) {
+          if (isNetworkError(err) && !fromQueue) {
+            queuedChat.push({ text, speakReply, id: clientMessageId });
+            state.connected = false; setStatus(CHAT_QUEUED_STATUS); return;
+          }
+          throw err;
+        }
+        state.connected = false; render();
+        const delay = backoffDelay(attempt - 1);
+        setStatus(chatRetryStatus(attempt, delay));
+        await sleep(delay);
+        if (!op.isCurrent()) return;
+      }
+    }
   } catch (err) {
     if (isAbortError(err)) {
       setStatus("Stop pressed — message may already have reached Brain. Syncing chat…");
