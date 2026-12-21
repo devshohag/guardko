@@ -9,15 +9,15 @@
 <body>
 <main id="app" class="collapsed" data-mood="idle">
   <section id="drawer" aria-label="Guardko drawer" hidden>
-    <header id="drawer-head" data-tauri-drag-region="deep" title="Drag to move">
-      <span class="logo" aria-hidden="true" data-tauri-drag-region>
+    <header id="drawer-head" title="Drag to move">
+      <span class="logo" aria-hidden="true">
         <svg viewBox="0 0 48 48"><path d="M24 4 L40 10 V24 Q40 38 24 44 Q8 38 8 24 V10 Z" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
         <polygon points="15,22 13,12 21,17" fill="#38BDF8"/><polygon points="33,22 35,12 27,17" fill="#38BDF8"/>
         <ellipse cx="24" cy="25" rx="9" ry="8" fill="#38BDF8"/><polygon points="21,29 27,29 24,33" fill="#0B1120"/></svg>
       </span>
-      <span class="head-text" data-tauri-drag-region><strong data-tauri-drag-region>Guardko</strong><small data-tauri-drag-region>AI Assistant</small></span>
-      <span id="conn-dot" title="Brain connection" data-tauri-drag-region></span>
-      <span id="mood-label" data-tauri-drag-region>Idle</span>
+      <span class="head-text"><strong>Guardko</strong><small>AI Assistant</small></span>
+      <span id="conn-dot" title="Brain connection"></span>
+      <span id="mood-label">Idle</span>
       <label id="silent-wrap" title="Silent Mode: no voice, no sounds">
         <input type="checkbox" id="silent" /> Silent
       </label>
@@ -35,6 +35,40 @@
     <div id="confirm" hidden></div>
     <div id="chat" aria-live="polite"></div>
 
+    <section id="wizard" hidden aria-label="First-run setup">
+      <h2>Welcome to Guardko</h2>
+      <p class="hint">1-minute setup. No files to edit, works on low-spec PCs (no GPU).</p>
+      <p id="wizard-step-label"></p>
+      <div class="wizard-pane" data-step="language">
+        <label>Language <select id="wiz-lang"><option value="auto">Auto-detect</option><option value="en-US">English</option><option value="bn-BD">Bangla</option></select></label>
+      </div>
+      <div class="wizard-pane" data-step="mode" hidden>
+        <label>Mode <select id="wiz-mode"><option value="isolated">Isolated browser (default, safe)</option><option value="full_pc">Full PC control (opt-in)</option></select></label>
+        <p class="hint">Change anytime in Settings. Full PC asks Confirm before risky actions.</p>
+      </div>
+      <div class="wizard-pane" data-step="provider" hidden>
+        <label>AI provider <select id="wiz-provider"></select></label>
+        <label>Your API key <input id="wiz-key" type="password" autocomplete="off" placeholder="Paste your own key" /></label>
+        <button id="wiz-test-key" type="button">Test key</button>
+        <p class="hint" id="wiz-key-note"></p>
+      </div>
+      <div class="wizard-pane" data-step="mail_cv" hidden>
+        <label>Email (optional) <input id="wiz-mail" type="email" autocomplete="off" placeholder="you@example.com" /></label>
+        <label>CV (optional) <input id="wiz-cv" type="file" accept=".pdf,.docx,.txt,.md" /></label>
+        <p class="hint">Mail password is never asked here. CV uploads to your Brain when connected.</p>
+      </div>
+      <div class="wizard-pane" data-step="kella" hidden>
+        <label>Kella API key (optional) <input id="wiz-kella" type="password" autocomplete="off" placeholder="From Kella customer panel" /></label>
+        <p class="hint">No Kella? Skip — Guardko works as personal assistant.</p>
+      </div>
+      <div class="wizard-pane" data-step="done" hidden><p>All set. Guardko is ready.</p></div>
+      <p id="wizard-error" role="alert"></p>
+      <div class="wizard-actions">
+        <button id="wiz-back" type="button">Back</button>
+        <button id="wiz-skip" type="button">Skip</button>
+        <button id="wiz-next" type="button">Next</button>
+      </div>
+    </section>
     <form id="settings" hidden>
       <label>Brain URL <input id="brain-url" type="url" placeholder="https://brain.example.com" autocomplete="off" /></label>
       <label>Brain token <input id="brain-token" type="password" placeholder="Bearer token" autocomplete="off" /></label>
@@ -43,11 +77,29 @@
       </label>
       <label>Voice language
         <select id="voice-lang">
-          <option value="auto">Auto (Bangla)</option>
+          <option value="auto">Auto-detect (recommended)</option>
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
           <option value="bn-BD">Bangla (bn-BD)</option>
-          <option value="en-US">English (en-US)</option>
+          <option value="hi-IN">Hindi</option>
+          <option value="ur-PK">Urdu</option>
+          <option value="ar-SA">Arabic</option>
+          <option value="es-ES">Spanish</option>
+          <option value="fr-FR">French</option>
+          <option value="de-DE">German</option>
+          <option value="pt-BR">Portuguese</option>
+          <option value="ja-JP">Japanese</option>
+          <option value="ko-KR">Korean</option>
+          <option value="zh-CN">Chinese</option>
         </select>
       </label>
+      <label>PC / browser mode
+        <select id="pc-mode">
+          <option value="isolated">Isolated browser (default, safe)</option>
+          <option value="full_pc">Full PC control (opt-in)</option>
+        </select>
+      </label>
+      <p class="hint" id="pc-mode-warning" hidden>⚠ Full PC: Guardko can click/type in any app after your Confirm. Password/payment fields and Guardko's own Confirm card are blocked. Ctrl+Alt+Esc stops instantly; touching the mouse pauses.</p>
       <p class="hint">Stored only in this app's local config on this PC. Never shared.</p>
       <div class="settings-actions">
         <button type="submit">Save &amp; reconnect</button>
@@ -61,6 +113,11 @@
       <button id="mic-btn" type="button" title="Voice input (Ctrl+Space)" aria-label="Voice input">🎙</button>
       <button id="send-btn" type="submit" title="Send">➤</button>
     </form>
+    <div id="pc-bar" hidden>
+      <span id="pc-bar-text"></span>
+      <button id="pc-resume" type="button" hidden>Resume</button>
+      <button id="pc-stop" type="button">Stop</button>
+    </div>
     <p id="status-line" role="status"></p>
   </section>
 

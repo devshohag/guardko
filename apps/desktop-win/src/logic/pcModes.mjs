@@ -1,0 +1,62 @@
+/**
+ * Step 4 PC/browser modes. Patterns adapted from Mikuda
+ * (ferdousmikdad/Mikuda, MIT): isolated browser default, full-PC
+ * explicit opt-in, typed actions only, secret-field hard block,
+ * pre-click element verification, mouse-touch pause, instant stop.
+ * No Mikuda code copied. Desktop enforces mode locally: Brain/LLM
+ * can never upgrade isolated -> full_pc.
+ */
+export const PC_MODES = ["isolated", "full_pc"];
+export const normalizePcMode = (v) => (v === "full_pc" ? "full_pc" : "isolated");
+const SECRET_RE = /(password|passwd|pwd|otp|one[- ]?time|cvv|cvc|card[- ]?number|pin\b|secret|token|api[- ]?key|credential)/i;
+const ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll"];
+
+/** Returns {ok, mode, action} or {ok:false, error}. */
+export function validatePcCommand(command, settingsMode) {
+  const p = command?.params ?? {};
+  const requested = normalizePcMode(p.mode);
+  const allowed = normalizePcMode(settingsMode);
+  if (requested === "full_pc" && allowed !== "full_pc") {
+    return { ok: false, error: "full PC mode is off in desktop settings (isolated browser is default)" };
+  }
+  const action = command?.tool_id === "pc.read" ? "read" : p.action;
+  if (!ACTIONS.includes(action)) return { ok: false, error: "typed action not in allowlist" };
+  const target = `${p.selector ?? ""} ${p.element_name ?? ""}`;
+  if (["fill", "type", "read"].includes(action) && SECRET_RE.test(target)) {
+    return { ok: false, error: "secret field blocked" };
+  }
+  if (p.url !== undefined) {
+    let u; try { u = new URL(p.url); } catch { return { ok: false, error: "url invalid" }; }
+    if (!["http:", "https:"].includes(u.protocol) || u.username || u.password) {
+      return { ok: false, error: "url must be http/https without credentials" };
+    }
+    if (/(settings\.json|\.env\b|credentials)/i.test(u.pathname)) {
+      return { ok: false, error: "secret path blocked" };
+    }
+  }
+  // Never click Guardko's own Confirm/Cancel, never read its secrets.
+  if (action === "click" && /^(confirm|cancel|approve|dismiss)$/i.test(String(p.element_name ?? "").trim()) &&
+      /guardko/i.test(String(p.url ?? ""))) {
+    return { ok: false, error: "Guardko Confirm card click blocked" };
+  }
+  return { ok: true, mode: requested, action };
+}
+
+/** Session: mouse-touch pause + stop. Cursor positions are {x,y}. */
+export class PcSession {
+  constructor() { this.active = false; this.paused = false; this.stopped = false; this.lastCursor = null; this.current = ""; }
+  begin(label) { this.active = true; this.paused = false; this.stopped = false; this.current = label; }
+  /** Record cursor after Guardko's own action. */
+  noteCursor(pos) { if (pos) this.lastCursor = { x: pos.x, y: pos.y }; }
+  /** True if user moved mouse since Guardko last placed it -> pause. */
+  checkMouseTouch(pos, threshold = 24) {
+    if (!this.active || this.paused || !pos || !this.lastCursor) return this.paused;
+    const moved = Math.hypot(pos.x - this.lastCursor.x, pos.y - this.lastCursor.y);
+    if (moved > threshold) this.paused = true;
+    return this.paused;
+  }
+  resume() { this.paused = false; this.lastCursor = null; }
+  stop() { this.stopped = true; this.active = false; this.paused = false; this.current = ""; }
+  finish() { this.active = false; this.current = ""; }
+  get blocked() { return this.stopped || this.paused; }
+}
