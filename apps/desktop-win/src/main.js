@@ -531,6 +531,7 @@ function beep(freq) {
 // sentences are sent). Mic opens only while talking mode / a
 // call wants it. Tap mic again / Esc x2 ends it.
 let micStream = null, micNodes = null, vadTimer = null;
+const ears = new SpeechSplitter(); // one pair of ears: room estimate survives turns (Mikuda)
 let pieceHandler = null; // current 20 ms piece consumer
 let resampler = null, pieceBuffer = null;
 // Talking mode: quiet = wake-name spotting only (no recording, no
@@ -602,11 +603,12 @@ async function beginListeningTurn(statusOverride = "") {
   state.listening = true; $("mic-btn").classList.add("listening"); render();
   convoStatus("listening"); startInterim();
   if (statusOverride) setStatus(statusOverride);
-  const splitter = new SpeechSplitter();
+  const splitter = ears; splitter.forget(); // room kept, sentence fresh
   const turnStart = Date.now();
-  let heardSpeech = false;
+  let heardSpeech = false, peakLevel = 0, hinted = false;
   pieceHandler = (piece) => {
     if (!convo.active || convo.state !== "listening") return;
+    peakLevel = Math.max(peakLevel, loudness(piece));
     const step = splitter.push(piece);
     if (step === "began") heardSpeech = true;
     else if (step === "nothing") heardSpeech = false;
@@ -622,13 +624,22 @@ async function beginListeningTurn(statusOverride = "") {
   vadTimer = setInterval(() => {
     if (!convo.active || convo.state !== "listening") return clearVad();
     // Watchdog: speech heard but sentence-end never fired (room
-    // noise keeps the splitter open / pieces stalled) must submit
-    // what we have, not sit on "শুনছি…" forever.
-    if (heardSpeech && Date.now() - turnStart > 18_000) {
+    // noise keeps the splitter open / pieces stalled), or loud
+    // speech never began a sentence at all, must submit what we
+    // have — not sit on "শুনছি…" with no transcript forever.
+    if ((heardSpeech || peakLevel > 0.02) && Date.now() - turnStart > 12_000) {
       clearVad(); pieceHandler = null;
-      return finishTurn(splitter.sound());
+      return finishTurn(heardSpeech ? splitter.sound() : splitter.recentSound());
     }
-    if (state.settings.talkingMode && !heardSpeech &&
+    // No speech reaching the splitter: say so with the mic level
+    // instead of a bare "শুনছি…" the user cannot act on.
+    if (!hinted && !statusOverride && !heardSpeech && Date.now() - turnStart > 4_000) {
+      hinted = true;
+      if (peakLevel < 0.008) setStatus(bnUi()
+        ? "শুনছি… কিন্তু mic-e awaz khub kom asche — mic-er kache giye jore bolo, ba Windows mic level barau."
+        : "Listening… but the mic level is very low — speak closer/louder, or raise the Windows mic level.");
+    }
+    if (state.settings.talkingMode && !heardSpeech && peakLevel <= 0.02 &&
         Date.now() - turnStart > TALKING_IDLE_MS) {
       // Conversation over: go quiet, wake name listens again.
       clearVad(); pieceHandler = null;
@@ -712,7 +723,7 @@ async function respondToText(text) {
   // speaker bleed does not spend Gemini quota every sentence).
   let barged = false;
   if (micStream) {
-    const splitter = new SpeechSplitter();
+    const splitter = ears; splitter.forget();
     let loudPieces = 0, checking = false;
     pieceHandler = (piece) => {
       if (!convo.active || convo.state !== "speaking" || barged) return;
@@ -768,7 +779,11 @@ async function openMic() {
   if (!navigator.mediaDevices?.getUserMedia) return false;
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: {
-      echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+      // Raw like Mikuda's capture: noiseSuppression gates soft
+      // Bangla and autoGainControl pumps room noise up during
+      // silence, both fight the room-noise splitter. Echo
+      // cancellation stays (own TTS must not wake/barge itself).
+      echoCancellation: true, noiseSuppression: false, autoGainControl: false,
       channelCount: 1,
     } });
   } catch (err) {
@@ -994,7 +1009,7 @@ async function startWakeListener() {
     return;
   }
   convoStatus("quiet");
-  const splitter = new SpeechSplitter();
+  const splitter = ears; splitter.forget();
   // Keep capturing while a sentence transcribes (Mikuda queues
   // pieces): "Sunera" + command spoken during the Gemini call
   // must not fall on the floor. Ended sentences queue (max 2,

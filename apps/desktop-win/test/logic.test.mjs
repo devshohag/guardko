@@ -986,7 +986,7 @@ test("listening loop: failure reason visible, retry once, mock stops", () => {
   assert.match(main, /beginListeningTurn\(decision\.message\)/);
   assert.match(main, /err\?\.voiceKind \?\? "transcribe"/);
   assert.match(main, /if \(!reply\?\.text\) return failVoiceTurn\("reply"\)/);
-  assert.match(main, /heardSpeech && Date\.now\(\) - turnStart > 18_000/);
+  assert.match(main, /peakLevel > 0\.02.*12_000/s);
   assert.doesNotMatch(main, /Didn't catch that/);
   // Quiet mic in a fan room (2.5x room) now begins a sentence;
   // the steady fan itself still never does.
@@ -994,4 +994,47 @@ test("listening loop: failure reason visible, retry once, mock stops", () => {
   feed(ears, 0.02, 400);
   assert.deepEqual(feed(ears, 0.02, 100), []);
   assert.deepEqual(feed(ears, 0.05, 5), [[1, "began"]]);
+});
+
+test("shunchi loop: immediate speech begins, soft fan speech, ears persist", () => {
+  // Live bug: fresh splitter + speaking at once poisoned the room
+  // estimate with the speech itself — no sentence ever began,
+  // drawer sat on "শুনছি…" with no transcript.
+  const cold = new SpeechSplitter();
+  const coldSteps = [];
+  for (let i = 0; i < 100; i++) { // varied speech, not a fan hum
+    const st = cold.push(hum(i % 4 === 3 ? 0.015 : 0.05));
+    if (st) coldSteps.push([i, st]);
+  }
+  assert.deepEqual(coldSteps, [[1, "began"]]);
+  assert.deepEqual(feed(cold, 0.002, 60), [[9, "pause"], [39, "end"]]);
+  assert.equal(hasSpeech(cold.sound()), true);
+  // Immediate soft speech, varied levels: still begins + ends.
+  const softCold = new SpeechSplitter();
+  assert.deepEqual(feed(softCold, 0.02, 50), [[1, "began"]]); // <1.5s steady ok
+  assert.deepEqual(feed(softCold, 0.002, 60), [[9, "pause"], [39, "end"]]);
+  // Soft Bangla in a fan room (~1.8x room) begins; fan alone not.
+  const fan = new SpeechSplitter();
+  feed(fan, 0.01, 200);
+  assert.deepEqual(feed(fan, 0.01, 100), []);
+  assert.deepEqual(feed(fan, 0.018, 50), [[1, "began"]]);
+  assert.deepEqual(feed(fan, 0.01, 60), [[9, "pause"], [39, "end"]]);
+  // Cold loud fan: one false begin, dropped as knock, room learned.
+  const loudFan = new SpeechSplitter();
+  feed(loudFan, 0.02, 200); // cold loud fan: steady-drop, room learned
+  assert.equal(loudFan.talking, false);
+  assert.deepEqual(feed(loudFan, 0.02, 100), []);
+  // Watchdog rescue buffer holds recent sound even unbegun.
+  const rescue = new SpeechSplitter();
+  feed(rescue, 0.001, 10); feed(rescue, 0.05, 20);
+  assert.ok(rescue.recentSound().length >= 20 * PIECE_SAMPLES);
+  assert.equal(hasSpeech(rescue.recentSound()), true);
+  // Wiring: one persistent ears, raw mic (no NS/AGC fighting the
+  // splitter), low-level hint instead of bare শুনছি.
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  assert.match(main, /const ears = new SpeechSplitter\(\)/);
+  assert.equal((main.match(/const splitter = ears/g) ?? []).length, 3);
+  assert.match(main, /noiseSuppression: false, autoGainControl: false/);
+  assert.match(main, /recentSound\(\)/);
+  assert.match(main, /mic-e awaz khub kom/);
 });
