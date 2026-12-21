@@ -352,6 +352,11 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
         return Err("custom model must be a plain model id".into());
     }
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
+    // Token is automatic for a local Brain: never user-entered, and a
+    // stale/empty value from the UI must not clobber the discovered one.
+    if settings.brain_url.contains("127.0.0.1") || settings.brain_url.contains("localhost") {
+        if let Some(token) = discover_local_brain_token() { settings.brain_token = token; }
+    }
     settings.settings_error = None;
     let path = settings_path(&app)?;
     // Shared settings mutex: hold across the whole read-modify-write so
@@ -402,6 +407,11 @@ fn write_anchor(app: &AppHandle, anchor: (f64, f64)) {
     settings.window_x = None;
     settings.window_y = None;
     settings.assistant_name = normalize_assistant_name(&settings.assistant_name);
+    // Token is automatic for a local Brain: never user-entered, and a
+    // stale/empty value from the UI must not clobber the discovered one.
+    if settings.brain_url.contains("127.0.0.1") || settings.brain_url.contains("localhost") {
+        if let Some(token) = discover_local_brain_token() { settings.brain_token = token; }
+    }
     settings.settings_error = None;
     if let Ok(raw) = serde_json::to_string_pretty(&settings) {
         let tmp = path.with_extension("json.tmp");

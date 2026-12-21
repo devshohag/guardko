@@ -5,7 +5,7 @@
 // another origin or silently swallow a write.
 export function assertSettingsValid(settingsValid) {
   if (!settingsValid) {
-    const err = new Error("Brain settings are invalid — fix the Brain URL/token before connecting.");
+    const err = new Error("Brain is not connected yet — start the Brain window on this PC and Guardko connects automatically.");
     err.code = "SETTINGS_INVALID";
     throw err;
   }

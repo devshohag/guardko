@@ -11,12 +11,12 @@ import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, norma
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
-import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
+import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus, mockBanner } from "./logic/stateMachine.mjs";
 import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
 import { attachDrag } from "./logic/drag.mjs";
 import { PcSession, normalizePcMode, validatePcCommand } from "./logic/pcModes.mjs";
-import { WIZARD_STEPS, PROVIDERS, MODEL_CHOICES, DEFAULT_MODEL, needsWizard, normalizeProvider, normalizeModelChoice, normalizeCustomModel, validateModel, resolveModel, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
+import { WIZARD_STEPS, PROVIDERS, MODEL_CHOICES, DEFAULT_MODEL, needsWizard, normalizeProvider, normalizeModelChoice, normalizeCustomModel, validateModel, resolveModel, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, classifyBrainVerify, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
@@ -50,7 +50,7 @@ async function loadSettings() {
   applyAssistantName();
   $("pc-mode").value = state.settings.pcMode;
   $("pc-mode-warning").hidden = state.settings.pcMode !== "full_pc";
-  $("brain-url").value = state.settings.brainUrl; $("brain-token").value = state.settings.brainToken;
+  $("brain-url").value = state.settings.brainUrl;
   $("silent").checked = !!state.settings.silent;
   state.settings.lowPower = !!state.settings.lowPower;
   $("low-power").checked = state.settings.lowPower; applyLowPower();
@@ -61,7 +61,10 @@ async function loadSettings() {
   if (!check.ok) { $("settings-error").textContent = `${check.error}. Fix the Brain URL to connect.`; return; }
   state.settings.brainUrl = check.url; $("brain-url").value = check.url;
   if (String(state.settings.brainToken ?? "").trim().length < 16) {
-    $("settings-error").textContent = "Set your Brain token (at least 16 characters) to connect."; return;
+    // Token is automatic (discovered from the local Brain install);
+    // missing means the Brain has not been set up/started on this PC.
+    $("settings-error").textContent = "Brain not found on this PC yet — start the Brain window and Guardko connects automatically. No token to paste.";
+    return;
   }
   state.settingsValid = true;
 }
@@ -125,6 +128,8 @@ function render() {
   }
   idleCard.querySelector(".check").textContent =
     protection.level === "protected" ? "✓" : protection.level === "offline" ? "✕" : "!";
+  const banner = mockBanner({ connected: state.connected, connectors: state.character.connectors });
+  $("mock-banner").hidden = !banner; $("mock-banner").textContent = banner ?? "";
   const badgeCount = pending.length + state.character.offline_brief.length;
   $("badge").hidden = badgeCount === 0; $("badge").textContent = String(badgeCount);
   const bubble = $("bubble");
@@ -987,17 +992,13 @@ $("settings").onsubmit = async (e) => {
   e.preventDefault();
   const check = validateBrainUrl($("brain-url").value);
   if (!check.ok) { $("settings-error").textContent = check.error; return; }
-  if ($("brain-token").value.trim().length < 16) {
-    $("settings-error").textContent = "Brain token must be at least 16 characters.";
-    return;
-  }
   const modelCheck = validateModel($("settings-model").value, $("settings-custom-model").value);
   if (!modelCheck.ok) { $("settings-error").textContent = modelCheck.error; return; }
   $("settings-error").textContent = "";
   state.settings.provider = normalizeProvider($("settings-provider").value);
   state.settings.modelChoice = normalizeModelChoice($("settings-model").value);
   state.settings.customModel = normalizeCustomModel($("settings-custom-model").value);
-  state.settings.brainUrl = check.url; state.settings.brainToken = $("brain-token").value.trim();
+  state.settings.brainUrl = check.url; // token stays automatic/internal, never user-entered
   state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
   state.settings.pcMode = normalizePcMode($("pc-mode").value);
   state.settings.lowPower = $("low-power").checked; applyLowPower();
@@ -1008,8 +1009,12 @@ $("settings").onsubmit = async (e) => {
     state.settings.silent = false; $("silent").checked = false;
   }
   wakeSuppressed = false;
-  state.settingsValid = true;
   await saveSettings().catch(showError);
+  if (invoke) { try { const fresh = await invoke("get_settings");
+    if (fresh?.brainToken) state.settings.brainToken = fresh.brainToken; } catch { /* keep current */ } }
+  state.settingsValid = String(state.settings.brainToken ?? "").trim().length >= 16;
+  if (!state.settingsValid) $("settings-error").textContent =
+    "Brain not found on this PC yet — start the Brain window and Guardko connects automatically. No token to paste.";
   state.generation++; state.abort?.abort(); await refreshState(); await loadChat();
   streamLoop(state.generation);
   const applied = await applyWizardKey(true);
@@ -1037,8 +1042,8 @@ let wizStep = 0; const wizSecrets = {};
 async function applyWizardKey(fromSettings = false) {
   if (!state.settingsValid) return { ok: false,
     note: wizSecrets.apiKey
-      ? "Key kept for this session only — connect your Brain in Settings and it will be applied then."
-      : "Settings saved — connect your Brain to apply the model." };
+      ? "Key kept for this session only — start the Brain window and it will be applied when Guardko connects automatically."
+      : "Settings saved — start the Brain window to apply the model (connection is automatic)." };
   try {
     const provider = fromSettings ? state.settings.provider
       : (wizSecrets.provider ?? state.settings.provider);
@@ -1051,8 +1056,26 @@ async function applyWizardKey(fromSettings = false) {
     return { ok: true, note: `Brain model set to ${r.small_model} (${r.provider}, session only — Brain restart returns to its env/default).` };
   } catch (e) { return { ok: false, note: `Settings saved, but Brain did not apply model/key: ${e.message}` }; }
 }
+let wizBrainVerified = false;
+async function checkWizardBrain() {
+  const note = $("wiz-brain-note");
+  note.textContent = "Checking Brain on this PC…";
+  let healthOk = false, authOk = false;
+  try {
+    const r = await fetch(state.settings.brainUrl + "/health", { redirect: "error" });
+    healthOk = r.ok;
+  } catch { /* Brain window not running */ }
+  if (healthOk && state.settingsValid) {
+    try { await brain.fetchJson("/v1/character/state"); authOk = true; } catch { /* auto token rejected */ }
+  }
+  const verdict = classifyBrainVerify({ healthOk, authOk });
+  wizBrainVerified = verdict.ok;
+  note.textContent = verdict.note;
+  return verdict;
+}
 function showWizard() {
   $("wizard").hidden = false; openDrawer();
+  checkWizardBrain();
   fillModelControls();
   $("wiz-key-note").textContent = SECRET_STORAGE_NOTE;
   const kellaHint = document.querySelector('[data-step="kella"] .hint');
@@ -1064,7 +1087,7 @@ function renderWizard() {
     el.hidden = el.dataset.step !== WIZARD_STEPS[wizStep]);
   $("wizard-step-label").textContent = `Step ${wizStep + 1} of ${WIZARD_STEPS.length}`;
   $("wiz-next").textContent = WIZARD_STEPS[wizStep] === "done" ? "Finish" : "Next";
-  $("wiz-skip").hidden = !["provider", "mail_cv", "kella"].includes(WIZARD_STEPS[wizStep]);
+  $("wiz-skip").hidden = !["brain", "provider", "mail_cv", "kella"].includes(WIZARD_STEPS[wizStep]);
   $("wizard-error").textContent = "";
 }
 async function finishWizard() {
@@ -1098,8 +1121,13 @@ $("wiz-test-key").onclick = async () => {
     ? applied.note + " Live provider test runs on first chat."
     : "Key format OK. " + applied.note;
 };
+$("wiz-check-brain").onclick = () => checkWizardBrain();
 $("wiz-next").onclick = async () => {
   const step = WIZARD_STEPS[wizStep];
+  if (step === "brain" && !wizBrainVerified) {
+    const verdict = await checkWizardBrain();
+    if (!verdict.ok) { $("wizard-error").textContent = verdict.note; return; }
+  }
   if (step === "provider") {
     const mv = validateModel($("wiz-model").value, $("wiz-custom-model").value);
     if (!mv.ok) { $("wizard-error").textContent = mv.error; return; }

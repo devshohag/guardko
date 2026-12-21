@@ -6,7 +6,7 @@
  * command; until that lands the fallback is session-only memory and
  * the UI says so honestly. Non-secret choices save to settings.
  */
-export const WIZARD_STEPS = ["language", "mode", "provider", "mail_cv", "kella", "done"];
+export const WIZARD_STEPS = ["brain", "language", "mode", "provider", "mail_cv", "kella", "done"];
 export const PROVIDERS = [
   { id: "gemini", label: "Gemini (free tier available)", keyHint: "AIza…" },
   { id: "claude", label: "Claude", keyHint: "sk-ant-…" },
@@ -38,8 +38,19 @@ export function validateModel(choice, customModel) {
 }
 export const resolveModel = (choice, customModel) =>
   validateModel(choice, customModel).model ?? DEFAULT_MODEL;
-/** First run = wizard never finished. Existing configured users skip. */
-export const needsWizard = (s) => !s?.wizardDone && !(String(s?.brainToken ?? "").trim().length >= 16);
+/** First run = wizard never finished. The Brain token is automatic
+ *  (discovered locally), so its presence must NOT skip setup. */
+export const needsWizard = (s) => !s?.wizardDone;
+/** Wizard Brain verify verdict from the two live checks: GET /health
+ *  (Brain up) + authenticated GET /v1/character/state (auto token
+ *  accepted). Pure so the exact user-facing reason is unit-tested. */
+export function classifyBrainVerify({ healthOk = false, authOk = false } = {}) {
+  if (healthOk && authOk)
+    return { ok: true, note: "Brain connected automatically — you're good. No token needed." };
+  if (!healthOk)
+    return { ok: false, note: "Brain is not running on this PC yet. Start the Brain window (npm start in the Guardko folder), then Check again — or Skip and finish setup first." };
+  return { ok: false, note: "Brain is running but did not accept the automatic connection. Restart the Brain window, then Check again — or Skip and finish setup first." };
+}
 /** Format-only key check (live test = Brain /health + provider ping note). */
 export function validateApiKey(provider, key) {
   const k = String(key ?? "").trim();
