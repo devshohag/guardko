@@ -107,3 +107,13 @@ function normalizeBrief(b) {
   if (typeof b.summary !== "string" || typeof b.created_at !== "string" || b.created_at.length > 64) return null;
   return { severity: b.severity, summary: b.summary.slice(0, 500), created_at: b.created_at };
 }
+
+/** Persistent MOCK / DEMO banner text, or null when everything live.
+ *  Shown whenever connected and any connector is mock/not set up, so
+ *  sample data can never pass as real (Gemini STOP-SHIP fix). */
+export function mockBanner({ connected = false, connectors = null } = {}) {
+  if (!connected || !connectors || connectors.aggregate === "live") return null;
+  const fake = CONNECTOR_KEYS.filter((k) => connectors[k] !== "live" && connectors[k] !== "polling");
+  if (!fake.length) return null;
+  return `⚠ MOCK / DEMO — ${fake.join(", ")} not connected yet, so that data is sample data, not real.`;
+}

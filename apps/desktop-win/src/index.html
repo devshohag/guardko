@@ -31,6 +31,7 @@
       <div class="status-row off"><span class="check">✕</span><span id="idle-line1">Brain disconnected</span></div>
       <div class="status-row off"><span class="dot-on"></span><span id="idle-line2">Offline • Retrying</span></div>
     </div>
+    <div id="mock-banner" role="alert" hidden></div>
     <div id="brief" hidden></div>
     <div id="confirm" hidden></div>
     <div id="chat" aria-live="polite"></div>
@@ -39,7 +40,13 @@
       <h2>Welcome to Guardko</h2>
       <p class="hint">1-minute setup. No files to edit, works on low-spec PCs (no GPU).</p>
       <p id="wizard-step-label"></p>
-      <div class="wizard-pane" data-step="language">
+      <div class="wizard-pane" data-step="brain">
+        <p><strong>Brain connection</strong></p>
+        <p class="hint">Guardko connects to the Brain on this PC automatically — no token to paste. Make sure the Brain window is running, then check.</p>
+        <button id="wiz-check-brain" type="button">Check connection</button>
+        <p class="hint" id="wiz-brain-note">Not checked yet.</p>
+      </div>
+      <div class="wizard-pane" data-step="language" hidden>
         <label>Language <select id="wiz-lang"><option value="auto">Auto-detect</option><option value="en-US">English</option><option value="bn-BD">Bangla</option></select></label>
       </div>
       <div class="wizard-pane" data-step="mode" hidden>
@@ -50,7 +57,7 @@
         <label>AI provider <select id="wiz-provider"></select></label>
         <label>Model <select id="wiz-model"></select></label>
         <label id="wiz-custom-model-wrap" hidden>Custom model ID <input id="wiz-custom-model" type="text" maxlength="128" autocomplete="off" placeholder="provider-model-id" /></label>
-        <p class="hint">Gemini Helium is the default. Free limits are per project (check AI Studio), not a fixed request count.</p>
+        <p class="hint">Gemini Flash-Lite is the default. Free limits are per project (check AI Studio), not a fixed request count.</p>
         <label>Your API key <input id="wiz-key" type="password" autocomplete="off" placeholder="Paste your own key" /></label>
         <button id="wiz-test-key" type="button">Test key</button>
         <p class="hint" id="wiz-key-note"></p>
@@ -73,12 +80,16 @@
       </div>
     </section>
     <form id="settings" hidden>
-      <label>Brain URL <input id="brain-url" type="url" placeholder="https://brain.example.com" autocomplete="off" /></label>
-      <label>Brain token <input id="brain-token" type="password" placeholder="Bearer token" autocomplete="off" /></label>
+      <p class="hint" id="brain-auto-note">Brain: automatic on this PC — no token to paste. Just keep the Brain window running.</p>
+      <details id="brain-advanced">
+        <summary>Advanced: cloud Brain</summary>
+        <label>Brain URL <input id="brain-url" type="url" placeholder="http://127.0.0.1:8787" autocomplete="off" /></label>
+        <p class="hint">Only for a Brain hosted elsewhere; its admin provisions access — nothing to paste here.</p>
+      </details>
       <label>AI provider <select id="settings-provider"></select></label>
       <label>Model <select id="settings-model"></select></label>
       <label id="settings-custom-model-wrap" hidden>Custom model ID <input id="settings-custom-model" type="text" maxlength="128" autocomplete="off" placeholder="provider-model-id" /></label>
-      <p class="hint">Gemini Helium is the standard default; Flash-Lite is the lightweight fallback. Free limits are per project, not a fixed request count. Changing provider needs that provider's key in the wizard/session; changing only the model reuses the Brain's current key.</p>
+      <p class="hint">Gemini Flash-Lite is the default; Helium is the heavier option. Free limits are per project, not a fixed request count. Changing provider needs that provider's key in the wizard/session; changing only the model reuses the Brain's current key.</p>
       <label title="Disable all animations to save battery/GPU">
         <input id="low-power" type="checkbox" /> Low Power (Static)
       </label>
