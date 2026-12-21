@@ -46,6 +46,7 @@ import {
   type LlmToolExecutor,
 } from "./llmGemini.js";
 import { redactSensitive, redactToolResult, safeErrorMessage } from "./redact.js";
+import { liveModelsFromEnv } from "./realtimeSession.js";
 import {
   clarificationQuestion,
   repairSpeechText,
@@ -352,6 +353,15 @@ export class ApiRouter {
 
   summary(): Record<string, unknown> {
     return llmSettingsSummary(this.settings);
+  }
+
+  /** Gemini Live realtime core config; key never leaves Brain. */
+  realtimeConfig(): { provider: string; apiKey: string; models: string[] } {
+    return {
+      provider: this.settings.provider,
+      apiKey: this.settings.provider === "gemini" ? this.settings.apiKey : "",
+      models: liveModelsFromEnv(process.env),
+    };
   }
 
   /** Wizard BYO key (Step 6): reconfigure in memory for this Brain

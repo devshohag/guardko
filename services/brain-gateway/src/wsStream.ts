@@ -1,10 +1,11 @@
 /**
  * Minimal zero-dependency WebSocket server stream (Phase 1.3).
  *
- * Scope is deliberately narrow: server -> client text frames only
- * (character state + events), plus ping/pong and close handling.
- * Client data messages are ignored (clients send commands over HTTP),
- * fragmentation is not reassembled, and oversized client frames close
+ * Default scope: server -> client text frames (character state +
+ * events), plus ping/pong and close handling. Client data messages
+ * are ignored unless an onMessage handler is supplied (realtime
+ * voice /v1/realtime), fragmentation is reassembled for that path,
+ * and oversized client frames close
  * the connection. Client framing is strict RFC 6455: unmasked frames,
  * RSV bits, unknown opcodes, fragmented/oversized (>125 byte) control
  * frames, and 1-byte close payloads are protocol errors -> close 1002.
@@ -72,6 +73,11 @@ export function acceptWebSocket(
   req: IncomingMessage,
   socket: Duplex,
   onClose: () => void,
+  options: {
+    onMessage?: (text: string) => void;
+    /** Subprotocol to echo (realtime auth rides Sec-WebSocket-Protocol). */
+    protocol?: string;
+  } = {},
 ): WsConnection {
   const key = req.headers["sec-websocket-key"] as string;
   const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
@@ -79,11 +85,14 @@ export function acceptWebSocket(
     "HTTP/1.1 101 Switching Protocols\r\n" +
       "Upgrade: websocket\r\n" +
       "Connection: Upgrade\r\n" +
+      (options.protocol
+        ? `Sec-WebSocket-Protocol: ${options.protocol}\r\n` : "") +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
 
   let closed = false;
   let buffer = Buffer.alloc(0);
+  let fragments: Buffer[] = [];
 
   const connection: WsConnection = {
     get closed() {
@@ -174,7 +183,19 @@ export function acceptWebSocket(
           return connection.close();
         }
       }
-      // text/binary/pong from client: ignored by design.
+      if ((opcode === 0x1 || opcode === 0x2 || opcode === 0x0) &&
+          options.onMessage) {
+        if (!fin) { fragments.push(payload); continue; }
+        const full = fragments.length
+          ? Buffer.concat([...fragments, payload]) : payload;
+        fragments = [];
+        if (full.length > MAX_CLIENT_FRAME_BYTES) {
+          return connection.close(WS_CLOSE_PROTOCOL_ERROR);
+        }
+        try { options.onMessage(full.toString("utf8")); }
+        catch { /* handler errors must not kill the socket */ }
+      }
+      // text/binary/pong from client without a handler: ignored.
     }
   });
   socket.on("error", () => connection.close());

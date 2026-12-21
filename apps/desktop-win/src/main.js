@@ -11,6 +11,7 @@ import { SpeechSplitter, Resampler16k, PieceBuffer, encodeWav16, hasSpeech, trim
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel, voiceFailure } from "./logic/assistantLoop.mjs";
 import { speakButtonView, speakTurnDecision, speakPhaseLabel } from "./logic/speakMode.mjs";
+import { pcm16Base64, pcm16Decode, realtimeWsUrl, realtimeProtocols, micGateDecision, nextPlayTime, realtimeEventAction } from "./logic/realtimeClient.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { STREAM_STALL_MS, CHAT_RETRY_ATTEMPTS, isNetworkError, reconnectHint, chatRetryStatus, CHAT_QUEUED_STATUS, newClientMessageId } from "./logic/reconnect.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
@@ -891,6 +892,120 @@ function releaseMic() {
   micStream?.getTracks().forEach((t) => t.stop());
   micStream = null; resampler = null; pieceBuffer = null;
 }
+
+// ---- Realtime voice core (Mark-LVIII pattern, clean-room) ----
+// One Brain-held Gemini Live session hears/speaks/interrupts;
+// desktop streams 16 kHz PCM up, plays 24 kHz PCM down. Wake
+// gate: asleep sends nothing. Fallback event -> classic pipeline.
+let realtime = null; // { ws, awake, speaking, queuedUntil, sources:Set, ready }
+function stopRealtime() {
+  if (!realtime) return;
+  const rt = realtime; realtime = null;
+  for (const src of rt.sources) { try { src.stop(); } catch { /* done */ } }
+  try { rt.ws.send(JSON.stringify({ type: "sleep" })); } catch { /* gone */ }
+  try { rt.ws.close(); } catch { /* gone */ }
+}
+function drainRealtimePlayback() {
+  if (!realtime) return;
+  for (const src of realtime.sources) { try { src.stop(); } catch { /* done */ } }
+  realtime.sources.clear();
+  realtime.queuedUntil = 0;
+  realtime.speaking = false;
+}
+function playRealtimeChunk(base64) {
+  if (!realtime || !audioCtx || state.settings.silent) return;
+  const samples = pcm16Decode(base64);
+  if (!samples.length) return;
+  const buffer = audioCtx.createBuffer(1, samples.length, 24_000);
+  buffer.copyToChannel(samples, 0);
+  const source = audioCtx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioCtx.destination);
+  const { start, queuedUntil } = nextPlayTime(
+    audioCtx.currentTime, realtime.queuedUntil, buffer.duration);
+  realtime.queuedUntil = queuedUntil;
+  realtime.speaking = true;
+  realtime.sources.add(source);
+  source.onended = () => {
+    realtime?.sources.delete(source);
+    if (realtime && realtime.sources.size === 0) realtime.speaking = false;
+  };
+  source.start(start);
+}
+function startRealtime() {
+  stopRealtime();
+  let ws;
+  try {
+    ws = new WebSocket(realtimeWsUrl(state.settings.brainUrl),
+      realtimeProtocols(state.settings.brainToken));
+  } catch { return false; }
+  const rt = { ws, awake: true, speaking: false, queuedUntil: 0,
+    sources: new Set(), ready: false };
+  realtime = rt;
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "wake",
+      name: state.settings.assistantName,
+      language: state.settings.voiceLang }));
+  };
+  ws.onmessage = (event) => {
+    if (realtime !== rt) return;
+    let parsed; try { parsed = JSON.parse(event.data); } catch { return; }
+    const action = realtimeEventAction(parsed);
+    if (action.kind === "ready") {
+      rt.ready = true; voiceFailures = 0;
+      convoStatus("listening");
+      setStatus(bnUi() ? "শুনছি… বলো।" : "Listening… speak.");
+    } else if (action.kind === "phase") {
+      if (action.phase !== "quiet") convoStatus(action.phase);
+      state.listening = action.phase === "listening"; render();
+    } else if (action.kind === "play") playRealtimeChunk(action.data);
+    else if (action.kind === "drain") drainRealtimePlayback();
+    else if (action.kind === "user-text" && action.text) {
+      setLive(liveTranscript.interim(action.text));
+    } else if (action.kind === "assistant-text" && action.text) {
+      lastReplyText = action.text;
+      setLive(liveTranscript.interim(action.text));
+    } else if (action.kind === "tool") {
+      setStatus(action.outcome === "ask"
+        ? (bnUi() ? "Confirm card দিয়েছি — Confirm চাপো।" : "Confirm card created — tap Confirm.")
+        : action.outcome === "done"
+          ? (bnUi() ? "হয়ে গেছে।" : "Done.")
+          : (bnUi() ? "কাজটা হয়নি।" : "That did not happen."));
+    } else if (action.kind === "fallback" || action.kind === "error") {
+      // Honest fallback: classic transcribe->chat->TTS pipeline.
+      const wasReady = rt.ready;
+      stopRealtime();
+      if (convo.active && !wasReady) {
+        setStatus(bnUi()
+          ? "Realtime voice চালু হয়নি — আগের voice mode-এ যাচ্ছি।"
+          : "Realtime voice unavailable — using classic voice mode.");
+        beginListeningTurn();
+      }
+    }
+  };
+  ws.onclose = () => {
+    if (realtime !== rt) return;
+    const wasReady = rt.ready;
+    realtime = null;
+    if (convo.active && !wasReady) beginListeningTurn();
+  };
+  ws.onerror = () => { try { ws.close(); } catch { /* gone */ } };
+  // Mic pieces stream straight to the Live session (wake/echo gate).
+  pieceHandler = (piece) => {
+    if (realtime !== rt || !rt.ready) return;
+    const decision = micGateDecision({
+      awake: rt.awake, speaking: rt.speaking, loudness: loudness(piece) });
+    if (decision === "drop") return;
+    if (decision === "interrupt-send") {
+      drainRealtimePlayback();
+      try { ws.send(JSON.stringify({ type: "interrupt" })); } catch { /* gone */ }
+    }
+    try {
+      ws.send(JSON.stringify({ type: "audio", data: pcm16Base64(piece) }));
+    } catch { /* socket closing */ }
+  };
+  return true;
+}
 async function startConversation(explicitSpeak = false) {
   if (explicitSpeak) { speakMode = true; renderSpeakButton(); }
   unlockAudio(); stopWakeListener(); lastReplyAt = null;
@@ -900,9 +1015,10 @@ async function startConversation(explicitSpeak = false) {
   openDrawer();
   const cmd = pendingWakeCommand; pendingWakeCommand = "";
   if (cmd) { convo.next("speech-end"); convoStatus("thinking"); respondToText(cmd); }
-  else beginListeningTurn();
+  else if (!startRealtime()) beginListeningTurn();
 }
 function stopConversation(note = true) {
+  stopRealtime();
   const wasSpeak = speakMode; speakMode = false; renderSpeakButton();
   if (!convo.active && !micStream) {
     if (state.settings.talkingMode && !wakeSuppressed) startWakeListener();
