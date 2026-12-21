@@ -236,3 +236,10 @@ html, body { background: transparent; overflow: hidden; }
 #mock-banner[hidden]{display:none}
 #drawer:has(#settings:not([hidden])) #mock-banner,#drawer:has(#wizard:not([hidden])) #mock-banner{display:none}
 #brain-advanced summary{cursor:pointer;color:var(--muted);font-size:12px}
+
+/* Live voice bar + draft transcript (Google-Assistant style) */
+#live-bar{display:flex;align-items:center;gap:8px;margin:4px 12px 2px;padding:8px 12px;border-radius:999px;background:rgba(2,132,199,.16);border:1px solid rgba(56,189,248,.45);color:#E0F2FE;font-size:12.5px}
+#live-bar[hidden]{display:none}
+.live-dot{width:9px;height:9px;border-radius:50%;background:#38BDF8;flex:none;animation:livePulse 1.1s ease-in-out infinite}
+@keyframes livePulse{0%,100%{transform:scale(.7);opacity:.55}50%{transform:scale(1.25);opacity:1}}
+.msg.user.live{opacity:.75;border:1px dashed rgba(125,211,252,.7);font-style:italic}
