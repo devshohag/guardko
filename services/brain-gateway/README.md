@@ -83,7 +83,7 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 - **Gemini LLM router** (`src/llmGemini.ts`): set `GEMINI_API_KEY`
   (Google AI Studio → Get API key; key goes only in the `x-goog-api-key`
   header, never URL/logs), optional `GEMINI_MODEL` (default
-  `gemini-helium`, the standard default; free limits are per project,
+  `gemini-3.5-flash-lite`, the standard default; free limits are per project,
   not a fixed request count — desktop Settings offers Flash-Lite
   (`gemini-3.5-flash-lite`) or a custom model ID), `GEMINI_BASE_URL`, `GEMINI_TIMEOUT_MS` (per round, 30s),
   `GEMINI_DEADLINE_MS` (total per reply, 90s).
@@ -329,7 +329,7 @@ management; polling + notifications + WhatsApp cover V1.
 | Area | Env vars |
 |---|---|
 | Brain auth/gate | `BRAIN_API_TOKEN`, `KELLA_APPROVAL_SECRET` (32-byte random each, required) |
-| Gemini chat | `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-helium`), `GUARDKO_REQUIRE_LLM=1` |
+| Gemini chat | `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `GUARDKO_REQUIRE_LLM=1` |
 | Kella connector | `KELLA_API_URL`, `KELLA_API_TOKEN` |
 | WP panel connector | `WP_PANEL_API_URL`, `WP_PANEL_API_TOKEN` |
 | Mail monitor connector | `MAILMON_API_URL`, `MAILMON_API_TOKEN` |
