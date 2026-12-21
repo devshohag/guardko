@@ -254,7 +254,7 @@ describe("Gemini Step2 review fixes", () => {
     const en = await r.reply({ history: [], message: "hello, how are you?", executeTool: execOk });
     assert.match(en.text, /no LLM API key/);
     const bn = await r.reply({ history: [], message: "bro kemon acho", executeTool: execOk });
-    assert.match(bn.text, /ami achi/);
+    assert.match(bn.text, /আমি আছি/); // Bangla script, never roman
     const help = await r.reply({ history: [], message: "help", executeTool: execOk });
     assert.match(help.text, /I'm Guardko/);
   });

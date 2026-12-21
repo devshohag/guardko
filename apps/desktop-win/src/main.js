@@ -7,7 +7,7 @@ import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
 import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
-import { TalkingMode, matchWakeWord, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
+import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
 import { refreshConfirmRefs, confirmButtonState } from "./logic/confirmState.mjs";
 import { resolveMood, MOOD_META, normalizeCharacterState, protectionStatus } from "./logic/stateMachine.mjs";
@@ -479,6 +479,7 @@ let micStream = null, analyser = null, vadTimer = null;
 const talking = new TalkingMode();
 let wakeRec = null, wakeTimer = null, wakeSuppressed = false;
 let pendingWakeCommand = "";
+let lastReplyAt = null; // null = first turn after wake/manual (directed)
 let turnRec = null; // {rec, chunks:[{blob,at}], startedAt}
 const bnUi = () => state.settings.voiceLang === "bn-BD";
 function convoStatus(phase) {
@@ -521,7 +522,7 @@ async function beginListeningTurn(existing = null) {
   state.listening = true; $("mic-btn").classList.add("listening"); render();
   convoStatus("listening");
   turnRec = existing ?? startRecorder();
-  const vad = new VadDetector({ silenceMs: 900 });
+  const vad = new VadDetector({ silenceMs: 1600, minSpeechMs: 450 });
   if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 400; vad.lastVoiceAt = Date.now(); }
   const turnStart = Date.now();
   let heardSpeech = !!existing;
@@ -568,6 +569,19 @@ async function finishTurn() {
 /** One spoken turn: chat -> spoken reply -> listen again.
  *  Stop phrase ("chup" / "that's all") -> quiet wake listening. */
 async function respondToText(text) {
+  if (state.settings.talkingMode) {
+    // Side-talk / background chatter is not a command: drop it
+    // silently and go back to quiet wake listening.
+    const cls = classifyDirectedSpeech(text, state.settings.assistantName, {
+      phase: "listening",
+      msSinceReply: lastReplyAt === null ? null : Date.now() - lastReplyAt,
+    });
+    if (!cls.directed && !isStopPhrase(text, state.settings.assistantName)) {
+      talking.next("idle"); stopConversation(false); convoStatus("quiet");
+      return;
+    }
+    if (cls.reason === "wake-name" && cls.command) text = cls.command;
+  }
   if (state.settings.talkingMode &&
       isStopPhrase(text, state.settings.assistantName)) {
     talking.next("stop-phrase");
@@ -585,7 +599,7 @@ async function respondToText(text) {
   convoStatus("speaking"); render();
   // Barge-in: pre-roll recorder + strict VAD while speaking.
   const bargeRec = micStream ? startRecorder() : null;
-  const bargeVad = new VadDetector({ bargeIn: true, silenceMs: 900 });
+  const bargeVad = new VadDetector({ bargeIn: true, silenceMs: 1600 });
   let barged = false;
   clearVad();
   vadTimer = setInterval(() => {
@@ -602,6 +616,7 @@ async function respondToText(text) {
     }
   }, 50);
   await speak(reply.text, reply.id);
+  lastReplyAt = Date.now();
   clearVad();
   if (barged || !convo.active || convo.state !== "speaking") return;
   if (bargeRec) await stopRecorder(bargeRec);
@@ -612,7 +627,7 @@ async function respondToText(text) {
   } else beginListeningTurn();
 }
 async function startConversation() {
-  unlockAudio(); stopWakeListener();
+  unlockAudio(); stopWakeListener(); lastReplyAt = null;
   if (talking.quiet) talking.next("manual");
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     return startWebSpeechCall();
@@ -700,6 +715,15 @@ function startWebSpeechCall() {
       const { submit } = session.handle(results);
       if (!submit || convo.state !== "listening") return;
       clearTimeout(idleTimer);
+      if (state.settings.talkingMode) {
+        const cls = classifyDirectedSpeech(submit, state.settings.assistantName, {
+          phase: "listening",
+          msSinceReply: lastReplyAt === null ? null : Date.now() - lastReplyAt,
+        });
+        if (!cls.directed && !isStopPhrase(submit, state.settings.assistantName)) {
+          talking.next("idle"); stopConversation(false); convoStatus("quiet"); return;
+        }
+      }
       convo.next("speech-end"); state.listening = false; convoStatus("thinking");
       if (state.settings.talkingMode &&
           isStopPhrase(submit, state.settings.assistantName)) {
@@ -711,7 +735,7 @@ function startWebSpeechCall() {
       if (!convo.active) return;
       if (!reply?.text) { convo.next("error"); armIdle(); return listen(); }
       convo.next("reply"); convoStatus("speaking");
-      await speak(reply.text, reply.id);
+      await speak(reply.text, reply.id); lastReplyAt = Date.now();
       if (!convo.active || convo.state !== "speaking") return;
       convo.next("spoken"); armIdle(); listen();
     };
@@ -747,7 +771,7 @@ function startWakeListener() {
   rec.onresult = (e) => {
     for (const r of e.results) {
       const hit = matchWakeWord(r[0].transcript, state.settings.assistantName);
-      if (!hit.matched) continue;
+      if (!hit.matched || !hit.directed) continue; // side-talk: ignore
       // Interim name+words would truncate the command; wait for
       // the final. Interim exact name wakes instantly to listen.
       if (!r.isFinal && hit.command) continue;
@@ -826,12 +850,25 @@ async function pollPcCommands() {
             action: { mode: check.mode, action: check.action,
               url: command.params.url ?? null, selector: command.params.selector ?? null,
               elementName: command.params.element_name ?? null, text: command.params.text ?? null,
-              key: command.params.key ?? null, x: command.params.x == null ? null : Number(command.params.x),
+              key: command.params.key ?? null, app: command.params.app ?? null,
+              readQuery: command.params.read_query ?? null,
+              x: command.params.x == null ? null : Number(command.params.x),
               y: command.params.y == null ? null : Number(command.params.y), deltaY: command.params.delta_y == null ? null : Number(command.params.delta_y) },
             settingsMode: state.settings.pcMode,
           });
           pcSession.noteCursor(await invoke("pc_cursor").catch(() => null));
-          result = { ok: true, output: outcome.output };
+          let output = outcome.output;
+          // Downloads CV: upload straight to Brain, strip content so
+          // it never goes back through the Brain/LLM result channel.
+          if (output?.cv_upload?.content_base64) {
+            const { filename, content_base64 } = output.cv_upload;
+            await brain.fetchJson("/v1/cv", { method: "POST",
+              body: { filename, content_base64 } });
+            output = { mode: "full_pc", action: "upload_cv_downloads",
+              cv_uploaded: true, filename };
+            setStatus(`CV uploaded: ${filename}`);
+          }
+          result = { ok: true, output };
         } catch (err) {
           result = { ok: false, error: String(err?.message ?? err).slice(0, 500) };
         } finally { if (!pcSession.paused) pcSession.finish(); renderPcBar(); }
@@ -890,6 +927,22 @@ $("composer").onsubmit = (e) => {
   e.preventDefault();
   const text = $("chat-input").value.trim(); if (!text) return; $("chat-input").value = "";
   sendChat(text);
+};
+$("settings-cv-upload").onclick = async () => {
+  const note = $("settings-cv-note");
+  const f = $("settings-cv").files?.[0];
+  const cv = validateCvFile(f);
+  if (!cv.ok) { note.textContent = cv.error; return; }
+  if (!f) { note.textContent = "Choose a CV file first (PDF/DOCX/TXT, max 5MB)."; return; }
+  if (!state.settingsValid) { note.textContent = "Connect your Brain first (Save & reconnect), then upload the CV."; return; }
+  try {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const r = await brain.fetchJson("/v1/cv", { method: "POST",
+      body: { filename: f.name, content_base64: bytesToBase64Chunked(buf) } });
+    const skills = r.profile?.skills?.length ?? r.skills?.length ?? 0;
+    note.textContent = `CV uploaded: ${f.name}${skills ? ` (${skills} skills found)` : ""}.`;
+    setStatus(note.textContent);
+  } catch (e) { note.textContent = `CV upload failed: ${e.message}`; }
 };
 $("settings").onsubmit = async (e) => {
   e.preventDefault();

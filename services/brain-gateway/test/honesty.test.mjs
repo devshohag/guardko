@@ -266,3 +266,19 @@ describe("escalation brief honesty on approve", () => {
     });
   });
 });
+
+describe("mock fixtures never read as clear (live test)", () => {
+  test("mock mail/kella: checked:false, null counts, warning", async () => {
+    const reg = new ConnectorRegistry({ mockAll: true });
+    const threats = await reg.execute({ tool_id: "kella.get_active_threats", risk_tier: "SILENT", params: {} });
+    assert.equal(threats.mock, true);
+    assert.equal(threats.data.checked, false);
+    assert.equal(threats.data.count, null);
+    assert.match(threats.data.warning, /Do NOT report clear/);
+    const mail = await reg.execute({ tool_id: "mail.reply_check", risk_tier: "SILENT", params: {} });
+    assert.equal(mail.mock, true);
+    assert.equal(mail.data.checked, false);
+    assert.equal(mail.data.unread, null);
+    assert.match(mail.data.warning, /MAILBOX NOT CONNECTED/);
+  });
+});

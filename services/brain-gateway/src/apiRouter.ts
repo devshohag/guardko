@@ -345,8 +345,8 @@ export class ApiRouter {
     if (HELP_PATTERN.test(message)) {
       return {
         text: isBanglaOrBanglish(message)
-          ? "Bro, ami Guardko. Threat check, VPS metrics, audit summary, " +
-            "mail queue — egula bolo, sathe sathe dekhbo. Baki kotha/chat-o hobe."
+          ? "আমি Guardko। Threat check, VPS metrics, audit summary, mail queue — " +
+            "এগুলো বললেই সাথে সাথে দেখব। এমনি কথাবার্তাও হবে।"
           : "I'm Guardko. Ask me for a threat check, VPS metrics, audit " +
             "summary or mail queue and I'll check right away. General chat works too.",
         mock: false, tool_calls: [], provider: this.provider,
@@ -365,7 +365,7 @@ export class ApiRouter {
     return {
       text: failed
         ? (isBanglaOrBanglish(message)
-          ? `Bro, ${command.label} check korte parlam na — ${detail}`
+          ? `${command.label} check করতে পারলাম না — ${detail}`
           : `I couldn't check ${command.label} — ${detail}`)
         : `${command.label}: ${detail}`,
       mock: false,
@@ -377,7 +377,7 @@ export class ApiRouter {
   #budgetReply(tier: "small" | "big", apiCalls: number, tokens: number, message = ""): LlmReply {
     return {
       text: isBanglaOrBanglish(message)
-        ? "Bro, ei task-er API budget sesh — choto kore bolo ba budget barau."
+        ? "এই কাজের API budget শেষ — ছোট করে বলো, না হলে budget বাড়াও।"
         : "This task's API budget is used up — please ask more briefly or raise the budget.",
       mock: false, model: tier === "big"
         ? this.settings.bigModel : this.settings.smallModel,
@@ -484,7 +484,7 @@ export class ApiRouter {
         if (round === MAX_TOOL_ROUNDS) {
           return {
             text: isBanglaOrBanglish(input.message)
-              ? "Bro, tool loop limit-e pouche gelam — kajta vag kore abar bolo."
+              ? "টুলের সীমায় পৌঁছে গেছি — কাজটা ভাগ করে আবার বলো।"
               : "I hit the tool loop limit — please split the task and ask again.",
             mock: false, model, tool_calls: toolCalls, error: "tool_loop_limit",
             provider: this.provider, tier, api_calls: apiCalls,

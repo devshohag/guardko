@@ -134,34 +134,38 @@ export const CONNECTOR_ENDPOINTS: Readonly<Record<string, EndpointSpec>> = Objec
   },
 });
 
-/** Deterministic offline fixtures, always labelled mock:true. */
+/** Deterministic offline fixtures, always labelled mock:true.
+ *  checked:false + warning: an LLM must never read these zeros as
+ *  "all clear / safe / healthy" (Mouse live test). */
 export function mockFixture(action: ActionContract): Record<string, unknown> {
   const p = action.params;
+  const nc = { checked: false, configured: false,
+    warning: "MOCK DATA: connector not configured, nothing was checked. Do NOT report clear/safe/healthy." };
   switch (action.tool_id) {
     case "kella.get_active_threats":
-      return { threats: [], count: 0 };
+      return { ...nc, threats: null, count: null };
     case "kella.audit_log_summary":
-      return { events_24h: 0, blocked_24h: 0, last_event_at: null };
+      return { ...nc, events_24h: null, blocked_24h: null, last_event_at: null };
     case "kella.block_ip":
-      return { blocked: true, ip: p.ip };
+      return { ...nc, blocked: false, ip: p.ip };
     case "wp.site_health_check":
-      return { site_id: p.site_id, status: "healthy", checks: { http: "ok", ssl: "ok" } };
+      return { ...nc, site_id: p.site_id, status: "unknown", checks: null };
     case "wp.clear_cache":
-      return { site_id: p.site_id, cache_cleared: true };
+      return { ...nc, site_id: p.site_id, cache_cleared: false };
     case "wp.backup_or_update_site":
-      return { site_id: p.site_id, operation: p.operation, accepted: true };
+      return { ...nc, site_id: p.site_id, operation: p.operation, accepted: false };
     case "mailmon.check_blacklist_dns":
-      return { domain: p.domain, blacklisted: false, spf: "ok", dkim: "ok", dmarc: "ok" };
+      return { ...nc, domain: p.domain, blacklisted: null, spf: null, dkim: null, dmarc: null };
     case "mailmon.mail_queue_status":
-      return { queued: 0, deferred: 0, oldest_seconds: 0 };
+      return { ...nc, queued: null, deferred: null, oldest_seconds: null };
     case "mailmon.pause_sending":
-      return { domain: p.domain, sending_paused: true };
+      return { ...nc, domain: p.domain, sending_paused: false };
     case "vps.metrics":
-      return { cpu_percent: 0, ram_percent: 0, disk_percent: 0 };
+      return { ...nc, cpu_percent: null, ram_percent: null, disk_percent: null };
     case "vps.tail_service_logs":
-      return { service: p.service, lines: [] };
+      return { ...nc, service: p.service, lines: null };
     case "vps.restart_allowlisted_service":
-      return { service: p.service, restarted: true };
+      return { ...nc, service: p.service, restarted: false };
     default:
       return {};
   }

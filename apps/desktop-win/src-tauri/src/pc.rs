@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub static PC_STOP: AtomicBool = AtomicBool::new(false);
+pub const PC_APPS: [&str; 10] = ["edge", "chrome", "firefox", "notepad",
+    "calculator", "explorer", "vscode", "word", "excel", "powerpoint"];
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +26,8 @@ pub struct PcAction {
     #[serde(default)] pub x: Option<f64>,
     #[serde(default)] pub y: Option<f64>,
     #[serde(default)] pub delta_y: Option<f64>,
+    #[serde(default)] pub app: Option<String>,
+    #[serde(default)] pub read_query: Option<String>,
 }
 #[derive(Serialize)]
 pub struct PcOutcome { pub ok: bool, pub output: serde_json::Value }
@@ -39,8 +43,15 @@ fn validate(a: &PcAction, settings_mode: &str) -> Result<(), String> {
     if a.mode == "full_pc" && settings_mode != "full_pc" {
         return Err("full PC mode is off in desktop settings".into());
     }
-    if !["navigate", "read", "click", "fill", "type", "key", "scroll"].contains(&a.action.as_str()) {
+    if !["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads"].contains(&a.action.as_str()) {
         return Err("typed action not in allowlist".into());
+    }
+    if (a.action == "open_app" || a.action == "upload_cv_downloads" || a.read_query.is_some())
+        && a.mode != "full_pc" {
+        return Err("this action needs full PC mode (opt-in in settings)".into());
+    }
+    if a.action == "open_app" && !PC_APPS.contains(&a.app.as_deref().unwrap_or("")) {
+        return Err("app not in allowlist".into());
     }
     if ["fill", "type", "read"].contains(&a.action.as_str()) && secret_target(a) {
         return Err("secret field blocked".into());
@@ -201,6 +212,74 @@ mod win {
     }
 }
 
+fn downloads_dir() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var("USERPROFILE").map_err(|_| "USERPROFILE not set".to_string())?;
+    Ok(std::path::PathBuf::from(home).join("Downloads"))
+}
+/// Newest PDF in Downloads (metadata only / exact-name read).
+fn downloads_pdfs() -> Result<Vec<(std::path::PathBuf, u64, std::time::SystemTime)>, String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(downloads_dir()?).map_err(|e| e.to_string())? {
+        let e = e.map_err(|e| e.to_string())?;
+        let path = e.path();
+        if path.extension().map(|x| x.eq_ignore_ascii_case("pdf")).unwrap_or(false) {
+            if let Ok(m) = e.metadata() {
+                if m.is_file() { out.push((path, m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH))); }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.2.cmp(&a.2));
+    Ok(out)
+}
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for c in data.chunks(3) {
+        let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+/// Fixed allowlist -> executable candidates. No shell, no arbitrary
+/// paths/args; browsers may take one validated http(s) URL arg.
+fn open_app(a: &PcAction) -> Result<PcOutcome, String> {
+    let app = a.app.as_deref().unwrap_or("");
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let candidates: Vec<String> = match app {
+        "edge" => vec![format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+                       format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"), "msedge.exe".into()],
+        "chrome" => vec![format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
+                         format!(r"{pf86}\Google\Chrome\Application\chrome.exe"),
+                         format!(r"{local}\Google\Chrome\Application\chrome.exe"), "chrome.exe".into()],
+        "firefox" => vec![format!(r"{pf}\Mozilla Firefox\firefox.exe"), "firefox.exe".into()],
+        "notepad" => vec!["notepad.exe".into()],
+        "calculator" => vec!["calc.exe".into()],
+        "explorer" => vec!["explorer.exe".into()],
+        "vscode" => vec![format!(r"{local}\Programs\Microsoft VS Code\Code.exe"), "code.cmd".into()],
+        "word" => vec![format!(r"{pf}\Microsoft Office\root\Office16\WINWORD.EXE"), "WINWORD.EXE".into()],
+        "excel" => vec![format!(r"{pf}\Microsoft Office\root\Office16\EXCEL.EXE"), "EXCEL.EXE".into()],
+        "powerpoint" => vec![format!(r"{pf}\Microsoft Office\root\Office16\POWERPNT.EXE"), "POWERPNT.EXE".into()],
+        _ => return Err("app not in allowlist".into()),
+    };
+    let url = a.url.as_deref().filter(|u| ["edge", "chrome", "firefox"].contains(&app));
+    let mut last_err = String::new();
+    for exe in &candidates {
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(u) = url { cmd.arg(u); }
+        match cmd.spawn() {
+            Ok(_) => return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                "mode": "full_pc", "action": "open_app", "app": app, "opened": true }) }),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("could not open {app}: {last_err}"))
+}
+
 fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
     #[cfg(not(windows))]
     { let _ = (app, a); Err("full PC mode is Windows-only".into()) }
@@ -210,6 +289,35 @@ fn full_pc(app: &AppHandle, a: &PcAction) -> Result<PcOutcome, String> {
             // Full-PC navigate still opens the isolated window: never
             // drive the user's main browser profile by URL injection.
             return isolated(app, a);
+        }
+        if a.action == "open_app" { return open_app(a); }
+        if a.action == "upload_cv_downloads" {
+            // Exact basename only, inside Downloads, PDF, <=5MB. The
+            // desktop JS uploads it to Brain /v1/cv and strips the
+            // content before reporting back (never reaches the LLM).
+            let name = a.element_name.clone().unwrap_or_default();
+            if name.contains(['\\', '/', ':']) || !name.to_ascii_lowercase().ends_with(".pdf") {
+                return Err("CV filename must be a plain Downloads PDF name".into());
+            }
+            let path = downloads_dir()?.join(&name);
+            let meta = std::fs::metadata(&path).map_err(|_| format!("{name} not found in Downloads"))?;
+            if !meta.is_file() || meta.len() == 0 || meta.len() > 5 * 1024 * 1024 {
+                return Err("CV PDF must be 1 byte..5MB".into());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                "mode": "full_pc", "action": "upload_cv_downloads",
+                "cv_upload": { "filename": name, "content_base64": b64_encode(&bytes) } }) });
+        }
+        if a.action == "read" && a.read_query.as_deref() == Some("downloads_first_pdf") {
+            let pdfs = downloads_pdfs()?;
+            let first = pdfs.first().map(|(path, size, _)| serde_json::json!({
+                "filename": path.file_name().map(|n| n.to_string_lossy().to_string()),
+                "size_bytes": size }));
+            return Ok(PcOutcome { ok: true, output: serde_json::json!({
+                "mode": "full_pc", "read_query": "downloads_first_pdf",
+                "first_pdf": first, "pdf_count": pdfs.len(),
+                "note": "newest PDF in Downloads; name/size only, no content read" }) });
         }
         if a.action == "read" {
             return Ok(PcOutcome { ok: true, output: serde_json::json!({
@@ -280,7 +388,7 @@ mod tests {
     use super::*;
     fn act(mode: &str, action: &str) -> PcAction {
         PcAction { mode: mode.into(), action: action.into(), url: None, selector: None,
-            element_name: None, text: None, key: None, x: None, y: None, delta_y: None }
+            element_name: None, text: None, key: None, x: None, y: None, delta_y: None, app: None, read_query: None }
     }
     #[test]
     fn full_pc_requires_opt_in_and_secret_blocked() {
@@ -290,5 +398,11 @@ mod tests {
         a.selector = Some("input[name=password]".into());
         assert!(validate(&a, "isolated").is_err());
         assert!(validate(&act("isolated", "eval"), "isolated").is_err());
+        let mut e = act("full_pc", "open_app"); e.app = Some("edge".into());
+        assert!(validate(&e, "full_pc").is_ok());
+        assert!(validate(&e, "isolated").is_err());
+        let mut bad = act("full_pc", "open_app"); bad.app = Some("cmd".into());
+        assert!(validate(&bad, "full_pc").is_err());
+        assert_eq!(b64_encode(b"hello"), "aGVsbG8=");
     }
 }
