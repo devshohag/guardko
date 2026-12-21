@@ -61,3 +61,29 @@ export function phaseLabel(phase, setting, name = "Guardko") {
 }
 
 export { isStopPhrase };
+
+/** Voice-turn failure policy. Live bug (Mouse 2026-12-21): a failed
+ *  transcribe/chat silently restarted listening, so the drawer only
+ *  ever showed "শুনছি…" and never an answer or a reason. Now: mock /
+ *  not-configured stops the loop at once with the exact fix; other
+ *  failures retry ONCE with the reason visible, then stop. */
+export function voiceFailure(kind, consecutive = 0, setting = "auto") {
+  const bn = isBanglaUi(setting);
+  const messages = {
+    mock: bn ? "Voice transcription off ache (mock) — Brain-e Gemini API key nai. Settings-e key boshao, naile type koro."
+      : "Voice transcription is off (mock) — no Gemini API key in the Brain. Add the key in Settings, or type instead.",
+    empty: bn ? "Kotha shunechi kintu lekha pai nai — abar ektu jore bolo."
+      : "Heard you but got no words — say it again a bit louder.",
+    transcribe: bn ? "Transcribe fail holo — Brain/API check kore abar bolo."
+      : "Transcription failed — check the Brain/API, then say it again.",
+    reply: bn ? "Brain reply pai nai — Brain cholche kina dekho, abar bolo."
+      : "No reply from the Brain — check it is running, then say it again.",
+    echo: bn ? "Nijer voice shunechi mone holo, tai bad dilam — abar bolo."
+      : "That sounded like my own voice, so I dropped it — say it again.",
+  };
+  const message = messages[kind] ?? messages.transcribe;
+  // Mock will fail identically forever: never loop on it.
+  const retry = kind !== "mock" && consecutive < 1;
+  return { retry, message: retry ? message
+    : `${message} ${bn ? "Loop thamiye dilam, mic tap kore abar try koro." : "Stopped the loop — tap mic to try again."}` };
+}

@@ -72,7 +72,10 @@ export class SpeechSplitter {
     if (!this.talking) {
       this.before.push(piece);
       if (this.before.length > BEFORE + START) this.before.shift();
-      const clear = level > Math.max(room * 3.0, room + 0.004);
+      // 2.2x room (Mikuda 3.0x): a far/quiet mic in a fan room
+      // never reached 3x, so listening sat on "শুনছি…" and no
+      // sentence ever began. A steady fan is still == room.
+      const clear = level > Math.max(room * 2.2, room + 0.004);
       this.rising = clear ? this.rising + 1 : 0;
       if (this.rising < START) return null;
       this.talking = true;
@@ -85,7 +88,7 @@ export class SpeechSplitter {
     this._sound.push(...piece);
     this.count += 1;
     // Once started, softer sound counts too: soft ends of words.
-    const heard = level > Math.max(room * 1.8, room + 0.002);
+    const heard = level > Math.max(room * 1.5, room + 0.002);
     const paused = this.quiet >= PAUSE;
     if (heard) { this.loud += 1; this.quiet = 0; }
     else this.quiet += 1;
