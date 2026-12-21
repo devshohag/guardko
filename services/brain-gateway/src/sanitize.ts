@@ -86,6 +86,7 @@ const PARAM_FORMATS: Readonly<Record<string, { readonly pattern: RegExp; readonl
   app: { pattern: /^(edge|chrome|firefox|notepad|calculator|explorer|vscode|word|excel|powerpoint)$/, label: "an allowlisted app" },
   read_query: { pattern: /^(downloads_first_pdf|git_status)$/, label: "downloads_first_pdf or git_status" },
   folder: { pattern: /^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/, label: "an absolute Windows folder path like D:\\project" },
+  note_folder: { pattern: /^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/, label: "an absolute Windows folder path like D:\\DOTNET_JOB" },
   branch: { pattern: /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/, label: "a git branch name" },
   remote_url: { pattern: /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~%\/-]+$/, label: "an https git remote URL without credentials" },
   x: { pattern: /^-?\d+(\.\d+)?$/, label: "a numeric x coordinate" },

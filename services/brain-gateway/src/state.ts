@@ -111,9 +111,29 @@ function pendingDedupeKey(action: ActionContract): string {
   const params: Record<string, string> = {};
   for (const key of Object.keys(action.params).sort()) {
     const value = action.params[key];
-    params[key] = typeof value === "string" ? value.trim() : String(value);
+    let v = typeof value === "string" ? value.trim() : String(value);
+    // Windows path variants are ONE action: D:\\DOTNET_JOB (model),
+    // D:\DOTNET_JOB (deterministic) and d:\dotnet_job must dedupe
+    // to a single Confirm card, never two.
+    if (key === "folder") v = v.replace(/\\+/g, "\\").replace(/\\$/, "").toLowerCase();
+    if (key === "app" || key === "action" || key === "mode") v = v.toLowerCase();
+    params[key] = v;
+  }
+  // Mode omitted vs explicit full_pc for full-PC-only typed actions
+  // is the same action (desktop still enforces opt-in).
+  if (action.tool_id === "pc.action" && !params.mode &&
+      ["create_folder", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push"].includes(params.action ?? "")) {
+    params.mode = "full_pc";
   }
   return `${action.tool_id}\n${JSON.stringify(params)}`;
+}
+export interface ActionOutcome {
+  readonly summary: string; readonly success: boolean;
+  readonly detail: string; readonly at: string;
+}
+function briefActionKey(summary: string): string | null {
+  const m = summary.match(/:\s*([a-z]+\.[a-z_]+\b[\s\S]*)$/);
+  return m ? m[1]!.replace(/\\+/g, "\\").toLowerCase() : null;
 }
 
 export class BrainState {
@@ -121,6 +141,7 @@ export class BrainState {
   #bubbleText = "Guardko is watching.";
   readonly #pending = new Map<string, PendingApprovalRecord>();
   #brief: OfflineBriefEntry[] = [];
+  #lastOutcome: ActionOutcome | null = null;
   #chat: ChatMessage[] = [];
   readonly #now: () => number;
   readonly #persistPath: string | undefined;
@@ -280,13 +301,25 @@ export class BrainState {
     return this.takePendingApproval(id);
   }
 
-  /** Append a catch-up brief entry (escalation / mobile approve/dismiss). */
+  recordActionOutcome(summary: string, success: boolean, detail = ""): void {
+    this.#lastOutcome = { summary, success, detail: detail.slice(0, 500),
+      at: new Date(this.#now()).toISOString() };
+  }
+  lastActionOutcome(): ActionOutcome | null { return this.#lastOutcome; }
+
+  /** Append a catch-up brief entry. Same action supersedes its
+   *  earlier entry — executed vs NOT executed for one action must
+   *  never both sit in the brief contradicting each other. */
   addBriefEntry(
     severity: OfflineBriefEntry["severity"], summary: string, source = "brain",
   ): OfflineBriefEntry {
+    const clean = summary.slice(0, MAX_SUMMARY_CHARS);
+    const dup = this.#brief.find((e) => e.summary === clean);
+    if (dup) return dup;
+    const key = briefActionKey(clean);
+    if (key) this.#brief = this.#brief.filter((e) => briefActionKey(e.summary) !== key);
     const entry: OfflineBriefEntry = {
-      severity,
-      summary: summary.slice(0, MAX_SUMMARY_CHARS),
+      severity, summary: clean,
       created_at: new Date(this.#now()).toISOString(),
     };
     this.#brief = [...this.#brief, entry].slice(-MAX_BRIEF_ENTRIES);
