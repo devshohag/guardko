@@ -450,7 +450,12 @@ export class ApiRouter {
     const folder = parseCreateFolderIntent(message);
     if (folder) return this.#createFolder(message, folder.folder, input.executeTool);
     const jobs = parseJobsIntent(message, input.history);
-    if (jobs) return this.#jobs(message, jobs.query, input.executeTool);
+    if (jobs) {
+      const folderText = [message, ...input.history.slice(-8).map((h) => h.text)].join(" ");
+      const noteFolder = folderText.match(/[A-Za-z]:\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._-]+)*/)?.[0]
+        ?.replace(/\\+/g, "\\");
+      return this.#jobs(message, jobs.query, input.executeTool, noteFolder);
+    }
     // Tier 0: deterministic local commands, zero API cost, gate-executed.
     const local = await this.#localCommand(message, input.executeTool);
     if (local) return local;
@@ -613,7 +618,7 @@ export class ApiRouter {
       mock, tool_calls: [{ tool_id: "assistant.daily_report", decision }],
       provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
   }
-  async #jobs(message: string, queryIn: string, executeTool: LlmToolExecutor): Promise<LlmReply> {
+  async #jobs(message: string, queryIn: string, executeTool: LlmToolExecutor, noteFolder?: string): Promise<LlmReply> {
     let query = queryIn;
     if (!query) {
       const cv = await executeTool("cv.profile", {});
@@ -621,7 +626,8 @@ export class ApiRouter {
       const skills = data.data?.profile?.skills ?? data.profile?.skills ?? [];
       query = Array.isArray(skills) && skills.length ? skills.slice(0, 2).join(" ") : "software developer";
     }
-    const response = await executeTool("jobs.search", { query });
+    const response = await executeTool("jobs.search",
+      { query, ...(noteFolder ? { note_folder: noteFolder } : {}) });
     const decision = typeof response.decision === "string" ? response.decision : "ALLOW";
     const data = (response.data ?? response.result ?? {}) as Record<string, any>;
     const inner = data.data ?? data;
@@ -632,7 +638,7 @@ export class ApiRouter {
       jobs.length ? `Live public remote jobs + LinkedIn search link (no LinkedIn login, no scraping) — ${query}:`
         : `Live public job APIs check korlam, ${query}-er matching listing ekhon pai nai। LinkedIn link theke nije dekho:`,
       ...lines, inner.linkedin_search_url ? `LinkedIn: ${inner.linkedin_search_url}` : "",
-      inner.note_path ? `Note: ${inner.note_path}` : ""].filter(Boolean).join("\n"),
+      inner.note_path ? `Note: ${inner.note_path} (1, 2, 3 sajano save hoiche)` : "Note save hoy nai।"].filter(Boolean).join("\n"),
       mock, tool_calls: [{ tool_id: "jobs.search", decision }],
       provider: this.provider, tier: "local", api_calls: 0, estimated_tokens: 0 };
   }

@@ -41,6 +41,18 @@ function score(job: { title: string; company: string }, keywords: string[]): num
   const hay = `${job.title} ${job.company}`.toLowerCase();
   return keywords.reduce((n, k) => n + (hay.includes(k) ? 1 : 0), 0);
 }
+/** Tech gate: a .NET/C# query must match .NET/C# in title/tags/
+ *  description — "developer" alone pulled irrelevant listings live. */
+export function matchesTechQuery(query: string, haystack: string): boolean {
+  const q = query.toLowerCase(); const hay = haystack.toLowerCase();
+  if (/(asp\.?net|\.net|dotnet|c#)/.test(q)) {
+    return /(asp\.?net|\.net\b|dotnet|c#|csharp)/.test(hay);
+  }
+  const keywords = q.split(/[^a-z0-9+#.]+/).filter((k) => k.length > 2 &&
+    !["developer", "engineer", "remote", "job", "jobs"].includes(k));
+  if (!keywords.length) return true;
+  return keywords.some((k) => hay.includes(k));
+}
 
 export class JobFinder {
   readonly #fetch: FetchImpl; readonly #noteDir: string | undefined;
@@ -85,7 +97,7 @@ export class JobFinder {
     return JSON.parse(text) as unknown;
   }
 
-  async search(queryRaw: string, locationRaw?: string): Promise<JobSearchResult> {
+  async search(queryRaw: string, locationRaw?: string, noteFolder?: string): Promise<JobSearchResult> {
     const query = (queryRaw.trim() || this.#defaultKeywords).slice(0, 120);
     if (!query) throw new Error("query (or GUARDKO_JOB_KEYWORDS) is required");
     const location = (locationRaw?.trim() || this.#defaultLocation || "").slice(0, 80) || undefined;
@@ -101,7 +113,7 @@ export class JobFinder {
           title: String(j.title ?? ""), company: String(j.company_name ?? ""),
           location: String(j.candidate_required_location ?? "Remote"),
           url: String(j.url ?? ""), source: "Remotive",
-          relevance: score({ title: String(j.title ?? ""), company: String(j.company_name ?? "") }, keywords),
+          relevance: score({ title: `${String(j.title ?? "")} ${Array.isArray(j.tags) ? j.tags.join(" ") : ""} ${String(j.description ?? "").slice(0, 500)}`, company: String(j.company_name ?? "") }, keywords),
         });
       }
     } catch { errors.push("Remotive unavailable"); }
@@ -111,8 +123,9 @@ export class JobFinder {
         { data?: Record<string, unknown>[] };
       for (const j of data.data ?? []) {
         const title = String(j.title ?? ""); const company = String(j.company_name ?? "");
-        const rel = score({ title, company }, keywords);
-        if (rel === 0) continue;
+        const hay = `${title} ${Array.isArray(j.tags) ? j.tags.join(" ") : ""} ${String(j.description ?? "").slice(0, 500)}`;
+        const rel = score({ title: hay, company }, keywords);
+        if (rel === 0 || !matchesTechQuery(query, `${hay} ${company}`)) continue;
         jobs.push({
           title, company, location: String(j.location ?? ""),
           url: String(j.url ?? ""), source: "Arbeitnow", relevance: rel,
@@ -142,7 +155,7 @@ export class JobFinder {
           location: Array.isArray(j.locationRestrictions)
             ? j.locationRestrictions.join(", ") : "Remote",
           url: String(j.applicationLink ?? j.guid ?? ""), source: "Himalayas",
-          relevance: score({ title, company }, keywords) });
+          relevance: score({ title: `${title} ${String(j.description ?? j.excerpt ?? "").slice(0, 500)} ${Array.isArray(j.categories) ? j.categories.join(" ") : ""}`, company }, keywords) });
       }
     } catch { errors.push("Himalayas unavailable"); }
 
@@ -151,11 +164,16 @@ export class JobFinder {
     }
     const seen = new Set<string>();
     const ranked = jobs
-      .filter((j) => j.title && /^https:\/\//.test(j.url))
-      .filter((j) => { const k = `${j.title}|${j.company}`.toLowerCase();
-        if (seen.has(k)) return false; seen.add(k); return true; })
+      // Relevance>0 for every source; .NET query additionally needs
+      // .NET/C# in title/company OR relevance>=2 (tech in tags/
+      // description + role word) — developer-only listings drop.
+      .filter((j) => j.title && /^https:\/\//.test(j.url) && j.relevance > 0 &&
+        (!/(asp\.?net|\.net|dotnet|c#)/i.test(query) ||
+          matchesTechQuery(query, `${j.title} ${j.company}`) || j.relevance >= 2))
       .filter((j) => !location || /remote|worldwide|anywhere/i.test(j.location) ||
         j.location.toLowerCase().includes(location.toLowerCase()))
+      .filter((j) => { const k = `${j.title}|${j.company}`.toLowerCase();
+        if (seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b) => b.relevance - a.relevance).slice(0, 15);
 
     const linkedin = linkedinSearchUrl(query, location);
@@ -172,10 +190,14 @@ export class JobFinder {
     ].join("\n");
 
     let notePath: string | undefined;
-    if (this.#noteDir) {
-      await mkdir(this.#noteDir, { recursive: true });
-      notePath = join(this.#noteDir,
-        `jobs-${new Date().toISOString().slice(0, 10)}.md`);
+    const targetDir = noteFolder?.trim() || this.#noteDir;
+    if (targetDir) {
+      // Numbered shortlist (1. 2. 3. ...) saved into the owner's
+      // folder (e.g. D:\\DOTNET_JOB) when given; exact path returned.
+      await mkdir(targetDir, { recursive: true });
+      notePath = join(targetDir, noteFolder?.trim()
+        ? "job-shortlist.md"
+        : `jobs-${new Date().toISOString().slice(0, 10)}.md`);
       await writeFile(notePath, note, "utf8");
     }
     return {

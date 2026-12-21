@@ -54,6 +54,16 @@ export interface ApprovalRequestResult {
 
 export type ToolExecutor<T> = (action: ActionContract) => Promise<T> | T;
 
+/** Owner policy: safe typed local actions auto-execute (LOGGED,
+ *  audited) — create_folder / open_app need NO Confirm card.
+ *  Confirm stays for send/apply/git_push/delete/payment and every
+ *  other CONFIRMED tool/action (click/type/fill/upload/git_*). */
+export const AUTO_PC_ACTIONS: ReadonlySet<string> = new Set(["create_folder", "open_app"]);
+export function effectiveRisk(tool: ToolDefinition, params: Readonly<Record<string, unknown>>): string {
+  if (tool.id === "pc.action" && AUTO_PC_ACTIONS.has(String(params.action ?? ""))) return "LOGGED";
+  return tool.risk;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -188,21 +198,22 @@ export class KellaGate {
       return this.#deny(snapshot.toolId, snapshot.riskTier, prepared.reason, snapshot);
     }
     const { action, tool } = prepared;
+    const risk = effectiveRisk(tool, action.params);
 
-    if (tool.risk === "CONFIRMED" && !snapshot.hasToken) {
+    if (risk === "CONFIRMED" && !snapshot.hasToken) {
       const reason = `${tool.id} is CONFIRMED and requires human approval`;
       const auditError = await this.#audit(tool, "NEEDS_APPROVAL", reason, action.params);
       return {
         decision: "NEEDS_APPROVAL", executed: false, success: false,
         reason,
         tool_id: tool.id,
-        risk_tier: tool.risk,
+        risk_tier: risk,
         ...(auditError ? { audit_error: auditError } : {}),
       };
     }
 
     let verifiedPayload;
-    if (tool.risk === "CONFIRMED") {
+    if (risk === "CONFIRMED") {
       const verified = this.#tokens.verify(action.approval_token as string, tool.id, action.params);
       if (!verified.ok) {
         return this.#deny(tool.id, tool.risk, verified.reason, snapshot, action.params);
@@ -217,14 +228,14 @@ export class KellaGate {
     }
 
     // Audit BEFORE execution; LOGGED/CONFIRMED fail closed, token intact.
-    const auditError = await this.#audit(tool, "ALLOW", `${tool.risk} action allowed`, action.params);
-    if (auditError && tool.risk !== "SILENT") {
+    const auditError = await this.#audit(tool, "ALLOW", `${risk} action allowed`, action.params, risk);
+    if (auditError && risk !== "SILENT") {
       if (verifiedPayload) this.#tokens.release(verifiedPayload);
       return {
         decision: "DENY", executed: false, success: false,
-        reason: `audit log write failed; ${tool.risk} action not executed (fail-closed)`,
+        reason: `audit log write failed; ${risk} action not executed (fail-closed)`,
         tool_id: tool.id,
-        risk_tier: tool.risk,
+        risk_tier: risk,
         audit_error: auditError,
       };
     }
@@ -245,15 +256,15 @@ export class KellaGate {
       const completionError = await this.#audit(
         tool, "COMPLETED",
         `execution completed in ${Math.max(0, this.#now() - startedAtMs)}ms`,
-        action.params);
+        action.params, risk);
       const surfacedAuditError = completionError ?? auditError;
       const ok = !(isRecord(result) && result.ok === false);
       return {
         decision: "ALLOW", executed: ok, success: ok,
-        reason: ok ? `${tool.risk} action executed`
-          : `${tool.risk} action allowed but connector reported failure (not executed)`,
+        reason: ok ? `${risk} action executed`
+          : `${risk} action allowed but connector reported failure (not executed)`,
         tool_id: tool.id,
-        risk_tier: tool.risk,
+        risk_tier: risk,
         result,
         ...(surfacedAuditError ? { audit_error: surfacedAuditError } : {}),
       };
@@ -262,13 +273,13 @@ export class KellaGate {
       const executionAuditError = await this.#audit(
         tool, "COMPLETED",
         `execution failed after ${Math.max(0, this.#now() - startedAtMs)}ms: ${message}`,
-        action.params);
+        action.params, risk);
       const surfacedAuditError = executionAuditError ?? auditError;
       return {
         decision: "ALLOW", executed: false, success: false,
-        reason: `${tool.risk} action allowed but executor failed`,
+        reason: `${risk} action allowed but executor failed`,
         tool_id: tool.id,
-        risk_tier: tool.risk,
+        risk_tier: risk,
         execution_error: message,
         ...(surfacedAuditError ? { audit_error: surfacedAuditError } : {}),
       };
@@ -409,12 +420,13 @@ export class KellaGate {
     decision: GateDecisionKind,
     reason: string,
     params: Readonly<Record<string, unknown>>,
+    risk: string = tool.risk,
   ): Promise<string | undefined> {
     try {
       await this.#auditLog.append({
         ts: this.#timestamp(),
         tool_id: tool.id,
-        risk_tier: tool.risk,
+        risk_tier: risk,
         decision,
         reason: this.#redact(reason),
         params_hash: hashParams(params),

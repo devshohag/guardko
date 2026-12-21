@@ -111,7 +111,7 @@ export class PersonalAssistant {
           // Always live public APIs, even in mockAll: no connector
           // config exists for jobs, so mocking it only lied.
           const profile = await this.cv.profile();
-          const r = await this.#jobs.search(str(p, "query"), str(p, "location") || undefined);
+          const r = await this.#jobs.search(str(p, "query"), str(p, "location") || undefined, str(p, "note_folder") || undefined);
           if (profile?.skills.length) {
             const skills = profile.skills.map((x) => x.toLowerCase());
             r.jobs.sort((a, b) =>

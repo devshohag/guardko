@@ -88,6 +88,9 @@ export class EscalationService {
   readonly #consumedNonces = new Map<string, number>();
   readonly #linkFailures = new Map<string, { count: number; windowStart: number }>();
   readonly #queue: EscalationDispatchQueue;
+  // Completed approvals: repeat Confirm returns the same outcome,
+  // never re-executes and never re-briefs (one confirm only).
+  readonly #completedApprovals = new Map<string, { at: number; status: number; body: Record<string, unknown> }>();
 
   constructor(options: EscalationOptions) {
     if (!options.linkSecret || options.linkSecret.length < 16) {
@@ -350,6 +353,9 @@ export class EscalationService {
     const result: GateResult<unknown> = await this.#gate.execute(
       { ...taken.record.action, approval_token: issued.approval_token }, this.#executor);
     const summary = taken.record.approval.summary;
+    const failDetail = result.success ? "" :
+      String(result.execution_error ?? result.reason ?? "execution failed").slice(0, 300);
+    this.#state.recordActionOutcome(summary, result.success, failDetail);
     this.#state.addBriefEntry(
       result.success ? "info" : "warn",
       result.success
@@ -359,10 +365,16 @@ export class EscalationService {
           : `Approved via ${via} but gate returned ${result.decision}: ${summary}`);
     this.#bus?.publish("decision", { tool_id: result.tool_id, decision: result.decision });
     this.#bus?.publish("character", this.#state.characterState());
-    return {
+    const outcome = {
       status: result.decision === "ALLOW" ? 200 : 403,
-      body: { ...(result as unknown as Record<string, unknown>), via },
+      body: { ...(result as unknown as Record<string, unknown>), via,
+        ...(failDetail ? { failure_detail: failDetail } : {}) },
     };
+    if (this.#completedApprovals.size >= 100) {
+      this.#completedApprovals.delete(this.#completedApprovals.keys().next().value!);
+    }
+    this.#completedApprovals.set(id, { at: this.#now(), ...outcome });
+    return outcome;
   }
 
   /** Dismiss a pending by id without executing; brief records it. */

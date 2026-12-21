@@ -59,6 +59,14 @@ export function validatePcCommand(command, settingsMode) {
   return { ok: true, mode: requested, action };
 }
 
+/** Typed local actions (no cursor/keyboard driving): mouse-touch
+ *  pause must NOT block them — live, create_folder Confirm was
+ *  approved then failed "PC paused" because the user touched the
+ *  mouse to tap Confirm. Emergency stop still blocks everything. */
+export const LOCAL_TYPED_ACTIONS = ["create_folder", "open_app", "upload_cv_downloads",
+  "git_init", "git_add", "git_commit", "git_push"];
+export const isLocalTypedAction = (action) => LOCAL_TYPED_ACTIONS.includes(action);
+
 /** Session: mouse-touch pause + stop. Cursor positions are {x,y}. */
 export class PcSession {
   constructor() { this.active = false; this.paused = false; this.stopped = false; this.lastCursor = null; this.current = ""; }
@@ -76,4 +84,9 @@ export class PcSession {
   stop() { this.stopped = true; this.active = false; this.paused = false; this.current = ""; }
   finish() { this.active = false; this.current = ""; }
   get blocked() { return this.stopped || this.paused; }
+  /** Blocked for THIS action: paused blocks cursor-driving only. */
+  blockedFor(action) {
+    if (this.stopped) return true;
+    return this.paused && !isLocalTypedAction(action);
+  }
 }
