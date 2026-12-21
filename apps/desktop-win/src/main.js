@@ -15,11 +15,11 @@ import { dismissPending } from "./logic/dismissPending.mjs";
 import { createFoxView } from "./logic/foxSprite.mjs";
 import { attachDrag } from "./logic/drag.mjs";
 import { PcSession, normalizePcMode, validatePcCommand } from "./logic/pcModes.mjs";
-import { WIZARD_STEPS, PROVIDERS, needsWizard, normalizeProvider, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
+import { WIZARD_STEPS, PROVIDERS, MODEL_CHOICES, DEFAULT_MODEL, needsWizard, normalizeProvider, normalizeModelChoice, normalizeCustomModel, validateModel, resolveModel, validateApiKey, validateKellaKey, validateMail, validateCvFile, bytesToBase64Chunked, wizardSettings, SECRET_STORAGE_NOTE, KELLA_NOTE } from "./logic/wizard.mjs";
 const $ = (id) => document.getElementById(id);
 const tauri = window.__TAURI__ ?? null;
 const invoke = tauri?.core?.invoke ?? null;
-const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto", pcMode: "isolated", provider: "gemini", wizardDone: false, talkingMode: false, assistantName: "Guardko" },
+const state = { settings: { brainUrl: "http://127.0.0.1:8787", brainToken: "", silent: false, lowPower: false, voiceLang: "auto", pcMode: "isolated", provider: "gemini", modelChoice: DEFAULT_MODEL, customModel: "", wizardDone: false, talkingMode: false, assistantName: "Guardko" },
   settingsValid: false, approvingId: null, dismissingId: null, character: normalizeCharacterState(null),
   chat: ChatStore.fromJSON(localStorage.getItem("guardko-chat") ?? "[]"),
   listening: false, working: false, connected: false, generation: 0,
@@ -38,6 +38,9 @@ async function loadSettings() {
   state.settings.voiceLang = normalizeVoiceLang(state.settings.voiceLang);
   state.settings.pcMode = normalizePcMode(state.settings.pcMode);
   state.settings.provider = normalizeProvider(state.settings.provider);
+  state.settings.modelChoice = normalizeModelChoice(state.settings.modelChoice);
+  state.settings.customModel = normalizeCustomModel(state.settings.customModel);
+  fillModelControls();
   state.settings.wizardDone = !!state.settings.wizardDone;
   state.settings.talkingMode = !!state.settings.talkingMode;
   state.settings.assistantName = normalizeAssistantName(state.settings.assistantName);
@@ -70,6 +73,20 @@ function applyAssistantName() {
     : "Voice call: tap once, just talk — pause to send, talk to interrupt, tap again to end (Ctrl+Space)";
 }
 function applyLowPower() { $("app").dataset.lowPower = String(!!state.settings.lowPower); }
+function fillModelControls() {
+  for (const [providerId, modelId, customWrapId, customId] of [
+    ["settings-provider", "settings-model", "settings-custom-model-wrap", "settings-custom-model"],
+    ["wiz-provider", "wiz-model", "wiz-custom-model-wrap", "wiz-custom-model"]]) {
+    $(providerId).innerHTML = PROVIDERS.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+    $(providerId).value = normalizeProvider(state.settings.provider);
+    $(modelId).innerHTML = MODEL_CHOICES.map((m) => `<option value="${m.id}">${m.label}</option>`).join("");
+    $(modelId).value = normalizeModelChoice(state.settings.modelChoice);
+    $(customId).value = normalizeCustomModel(state.settings.customModel);
+    $(customWrapId).hidden = $(modelId).value !== "custom";
+    $(modelId).onchange = () => { $(customWrapId).hidden = $(modelId).value !== "custom"; };
+  }
+}
+const selectedModel = (prefix) => resolveModel($(`${prefix}-model`).value, $(`${prefix}-custom-model`).value);
 async function saveSettings() {
   if (invoke) await invoke("save_settings", { settings: state.settings });
   else localStorage.setItem("guardko-settings", JSON.stringify(state.settings)); }
@@ -882,7 +899,12 @@ $("settings").onsubmit = async (e) => {
     $("settings-error").textContent = "Brain token must be at least 16 characters.";
     return;
   }
+  const modelCheck = validateModel($("settings-model").value, $("settings-custom-model").value);
+  if (!modelCheck.ok) { $("settings-error").textContent = modelCheck.error; return; }
   $("settings-error").textContent = "";
+  state.settings.provider = normalizeProvider($("settings-provider").value);
+  state.settings.modelChoice = normalizeModelChoice($("settings-model").value);
+  state.settings.customModel = normalizeCustomModel($("settings-custom-model").value);
   state.settings.brainUrl = check.url; state.settings.brainToken = $("brain-token").value.trim();
   state.settings.voiceLang = normalizeVoiceLang($("voice-lang").value);
   state.settings.pcMode = normalizePcMode($("pc-mode").value);
@@ -898,9 +920,8 @@ $("settings").onsubmit = async (e) => {
   await saveSettings().catch(showError);
   state.generation++; state.abort?.abort(); await refreshState(); await loadChat();
   streamLoop(state.generation);
-  if (typeof wizSecrets !== "undefined" && wizSecrets.apiKey) {
-    const applied = await applyWizardKey(); setStatus(applied.note);
-  } else setStatus("Settings saved.");
+  const applied = await applyWizardKey(true);
+  setStatus(applied.note);
   syncTalkingMode();
   if (state.settings.talkingMode) convoStatus("quiet");
 };
@@ -921,21 +942,27 @@ if (tauri?.event?.listen) {
 // Step 6 wizard: secrets session-only (Credential Manager plan), never persisted.
 let wizStep = 0; const wizSecrets = {};
 /** Send BYO key to Brain session config; honest result, never persisted. */
-async function applyWizardKey() {
-  if (!wizSecrets.apiKey) return { ok: false, note: "No key entered." };
+async function applyWizardKey(fromSettings = false) {
   if (!state.settingsValid) return { ok: false,
-    note: "Key kept for this session only — connect your Brain in Settings and it will be applied then." };
+    note: wizSecrets.apiKey
+      ? "Key kept for this session only — connect your Brain in Settings and it will be applied then."
+      : "Settings saved — connect your Brain to apply the model." };
   try {
+    const provider = fromSettings ? state.settings.provider
+      : (wizSecrets.provider ?? state.settings.provider);
+    const model = fromSettings ? selectedModel("settings")
+      : (wizSecrets.model ?? selectedModel("settings"));
+    const apiKey = wizSecrets.apiKey &&
+      (wizSecrets.provider ?? provider) === provider ? wizSecrets.apiKey : "";
     const r = await brain.fetchJson("/v1/config/session", { method: "POST",
-      body: { provider: wizSecrets.provider ?? state.settings.provider, api_key: wizSecrets.apiKey } });
-    return { ok: true, note: `Key applied to your Brain (${r.provider}, session only — re-enter after a Brain restart).` };
-  } catch (e) { return { ok: false, note: `Brain did not accept the key: ${e.message}` }; }
+      body: { provider, model, ...(apiKey ? { api_key: apiKey } : {}) } });
+    return { ok: true, note: `Brain model set to ${r.small_model} (${r.provider}, session only — Brain restart returns to its env/default).` };
+  } catch (e) { return { ok: false, note: `Settings saved, but Brain did not apply model/key: ${e.message}` }; }
 }
 function showWizard() {
   $("wizard").hidden = false; openDrawer();
-  $("wiz-provider").innerHTML = PROVIDERS.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+  fillModelControls();
   $("wiz-key-note").textContent = SECRET_STORAGE_NOTE;
-  $("wiz-provider").value = normalizeProvider(state.settings.provider);
   const kellaHint = document.querySelector('[data-step="kella"] .hint');
   if (kellaHint) kellaHint.textContent = KELLA_NOTE;
   renderWizard();
@@ -950,14 +977,18 @@ function renderWizard() {
 }
 async function finishWizard() {
   Object.assign(state.settings, wizardSettings({
-    voiceLang: $("wiz-lang").value, pcMode: $("wiz-mode").value, provider: $("wiz-provider").value }));
+    voiceLang: $("wiz-lang").value, pcMode: $("wiz-mode").value, provider: $("wiz-provider").value,
+    modelChoice: $("wiz-model").value, customModel: $("wiz-custom-model").value }));
+  wizSecrets.provider = state.settings.provider;
+  wizSecrets.model = selectedModel("wiz");
   $("voice-lang").value = state.settings.voiceLang; $("pc-mode").value = state.settings.pcMode;
+  fillModelControls();
   await saveSettings().catch(showError);
   $("wizard").hidden = true;
   const applied = await applyWizardKey();
   if (!state.settingsValid) { $("settings").hidden = false;
-    setStatus(wizSecrets.apiKey ? applied.note : "Connect your Brain to finish."); }
-  else setStatus(wizSecrets.apiKey ? applied.note : "Setup complete.");
+    setStatus(applied.note); }
+  else setStatus(applied.ok ? `Setup complete. ${applied.note}` : applied.note);
   syncTalkingMode();
 }
 $("wiz-back").onclick = () => { wizStep = Math.max(0, wizStep - 1); renderWizard(); };
@@ -965,8 +996,11 @@ $("wiz-skip").onclick = () => { wizStep++; renderWizard(); };
 $("wiz-test-key").onclick = async () => {
   const v = validateApiKey($("wiz-provider").value, $("wiz-key").value);
   if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+  const mv = validateModel($("wiz-model").value, $("wiz-custom-model").value);
+  if (!mv.ok) { $("wizard-error").textContent = mv.error; return; }
   wizSecrets.apiKey = $("wiz-key").value.trim();
   wizSecrets.provider = $("wiz-provider").value;
+  wizSecrets.model = mv.model;
   const applied = await applyWizardKey();
   $("wiz-key-note").textContent = applied.ok
     ? applied.note + " Live provider test runs on first chat."
@@ -974,11 +1008,16 @@ $("wiz-test-key").onclick = async () => {
 };
 $("wiz-next").onclick = async () => {
   const step = WIZARD_STEPS[wizStep];
-  if (step === "provider" && $("wiz-key").value.trim()) {
-    const v = validateApiKey($("wiz-provider").value, $("wiz-key").value);
-    if (!v.ok) { $("wizard-error").textContent = v.error; return; }
-    wizSecrets.apiKey = $("wiz-key").value.trim();
+  if (step === "provider") {
+    const mv = validateModel($("wiz-model").value, $("wiz-custom-model").value);
+    if (!mv.ok) { $("wizard-error").textContent = mv.error; return; }
     wizSecrets.provider = $("wiz-provider").value;
+    wizSecrets.model = mv.model;
+    if ($("wiz-key").value.trim()) {
+      const v = validateApiKey($("wiz-provider").value, $("wiz-key").value);
+      if (!v.ok) { $("wizard-error").textContent = v.error; return; }
+      wizSecrets.apiKey = $("wiz-key").value.trim();
+    }
   }
   if (step === "mail_cv") {
     const v = validateMail($("wiz-mail").value);

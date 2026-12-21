@@ -179,3 +179,38 @@ html, body { background: transparent; overflow: hidden; }
 .wizard-actions{display:flex;gap:8px}.wizard-actions button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(100,116,139,.55);background:rgba(30,41,59,.9);color:#E2E8F0;cursor:pointer}
 #wiz-next{background:linear-gradient(180deg,#2E7CF6,#1D63D8);color:#fff;font-weight:700}
 #drawer:has(#wizard:not([hidden])) #idle-card,#drawer:has(#wizard:not([hidden])) #chat,#drawer:has(#wizard:not([hidden])) #settings,#drawer:has(#wizard:not([hidden])) #composer{display:none}
+
+/* --- Premium redesign: glass, clean header, compact bubbles --- */
+:root{--glass:rgba(13,22,40,.78);--line:rgba(125,211,252,.16);--ink:#e8eef7;--muted:#8fa3ba;--cyan:#38bdf8}
+#drawer{background:linear-gradient(165deg,rgba(30,48,78,.82),var(--glass) 46%,rgba(7,13,26,.88));backdrop-filter:blur(22px) saturate(1.35);-webkit-backdrop-filter:blur(22px) saturate(1.35);border:1px solid var(--line);border-radius:24px;box-shadow:0 24px 60px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.09),inset 0 0 0 1px rgba(255,255,255,.02)}
+#drawer-head{gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.045),transparent)}
+.logo{width:30px;height:30px;border-radius:9px;background:rgba(56,189,248,.1);border-color:rgba(56,189,248,.28);box-shadow:none}
+.logo svg{width:22px;height:22px}
+.head-text strong{font-size:14px;letter-spacing:.1px;color:var(--ink)}
+.head-text small{display:none}
+#conn-dot{width:7px;height:7px;margin-left:2px}
+#mood-label{font-size:10.5px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:#7dd3fc;background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.2);padding:3px 8px;border-radius:999px}
+#silent-wrap{font-size:11px;color:var(--muted);background:rgba(255,255,255,.04);border:1px solid rgba(148,163,184,.16);padding:4px 8px;border-radius:999px;cursor:pointer}
+#silent-wrap input{accent-color:var(--cyan);width:12px;height:12px}
+#drawer-head button{width:30px;height:30px;padding:0;border-radius:50%;background:rgba(255,255,255,.04);border:1px solid rgba(148,163,184,.16);font-size:13px;display:grid;place-items:center;transition:background .15s,border-color .15s}
+#drawer-head button:hover{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.4)}
+#chat{padding:12px 12px 6px;gap:7px;scrollbar-width:thin;scrollbar-color:rgba(100,140,180,.45) transparent}
+#chat::-webkit-scrollbar,#settings::-webkit-scrollbar,#wizard::-webkit-scrollbar{width:6px}
+#chat::-webkit-scrollbar-track,#settings::-webkit-scrollbar-track,#wizard::-webkit-scrollbar-track{background:transparent}
+#chat::-webkit-scrollbar-thumb,#settings::-webkit-scrollbar-thumb,#wizard::-webkit-scrollbar-thumb{background:rgba(100,140,180,.4);border-radius:99px;border:1px solid transparent}
+#chat::-webkit-scrollbar-thumb:hover,#settings::-webkit-scrollbar-thumb:hover{background:rgba(56,189,248,.65)}
+.msg-row{gap:6px;max-width:84%}
+.msg-avatar{width:21px;height:21px;font-size:10px;background:rgba(56,189,248,.1);border-color:rgba(56,189,248,.3);box-shadow:none}
+.msg{padding:7px 11px;border-radius:15px;font-size:12.5px;line-height:1.42}
+.msg.user{background:linear-gradient(150deg,#2f8ff0,#0369a1);border-bottom-right-radius:5px;box-shadow:0 4px 14px rgba(2,132,199,.32)}
+.msg.assistant{background:rgba(148,184,220,.1);border:1px solid rgba(148,184,220,.13);border-bottom-left-radius:5px;color:var(--ink)}
+#idle-card{margin:10px 10px 0;padding:10px 12px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid var(--line);box-shadow:none;backdrop-filter:blur(12px)}
+#wave{height:34px}
+#composer{margin:4px 10px 2px;padding:6px;gap:7px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:999px;backdrop-filter:blur(14px)}
+#chat-input{background:transparent;border:0;padding:8px 10px;font-size:12.5px}
+#chat-input:focus{box-shadow:none;border:0}
+#mic-btn,#send-btn{width:38px;height:38px;font-size:15px}
+#send-btn{background:rgba(56,189,248,.12);border-color:rgba(56,189,248,.28)}
+#status-line{padding:2px 16px 9px;font-size:10.5px;color:var(--muted)}
+#settings input,#settings select,#wizard input,#wizard select{background:rgba(255,255,255,.045);border-color:rgba(148,163,184,.2);border-radius:11px}
+#fox-btn,#fox,#fox-fallback{width:88px;height:88px}
