@@ -904,7 +904,7 @@ test("mikuda mic: silence never sent, trim, wav, resample, pieces", () => {
   const spoken = new Float32Array(PIECE_SAMPLES * 90).fill(0.001);
   spoken.fill(0.05, PIECE_SAMPLES * 20, PIECE_SAMPLES * 50);
   assert.equal(hasSpeech(spoken), true);
-  assert.equal(trimSpoken(spoken).length, 32 * PIECE_SAMPLES); // +1 air each side
+  assert.equal(trimSpoken(spoken).length, 36 * PIECE_SAMPLES); // 60ms air each side, soft edges survive
   assert.equal(hasSpeech(new Float32Array(0)), false);
 
   const wav = encodeWav16(new Float32Array([0, 0.5, -1, 2]));
