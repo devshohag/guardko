@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder"] as const;
+export const PC_ACTIONS = ["navigate", "read", "click", "fill", "type", "key", "scroll", "open_app", "upload_cv_downloads", "git_init", "git_add", "git_commit", "git_push", "create_folder", "open_folder", "write_note"] as const;
 export const PC_APPS = ["edge", "chrome", "firefox", "notepad", "calculator", "explorer", "vscode", "word", "excel", "powerpoint"] as const;
 const BROWSER_APPS = ["edge", "chrome", "firefox"];
 export type PcAction = typeof PC_ACTIONS[number];
@@ -33,7 +33,7 @@ export function coord(v: unknown): number | null {
   return null;
 }
 /** Normalize coord params to numbers for the desktop (Rust f64). */
-const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads", "create_folder"]);
+const FULL_PC_ONLY = new Set(["open_app", "upload_cv_downloads", "create_folder", "open_folder", "write_note"]);
 export function effectivePcMode(toolId: string, p: Record<string, unknown>): string {
   if (p.mode !== undefined) return String(p.mode);
   const action = toolId === "pc.read" ? "read" : String(p.action ?? "");
@@ -94,6 +94,18 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
       return "folder must be an absolute Windows path to create (not a system folder, no ..)";
     }
   }
+  if (action === "open_folder" || action === "write_note") {
+    if (mode !== "full_pc") return `${action} requires full_pc mode (user opt-in in desktop settings)`;
+    const folder = String(p.folder ?? "");
+    if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]{1,240}$/.test(folder) || folder.includes("..") ||
+        /^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)/i.test(folder)) {
+      return "folder must be an absolute Windows path (not a system folder, no ..)";
+    }
+    if (action === "write_note") {
+      if (!/^[^\\/:*?"<>|]{1,80}\.(md|txt)$/i.test(String(p.filename ?? ""))) return "filename must be a plain .md/.txt name";
+      if (typeof p.text !== "string" || !p.text.trim() || p.text.length > 20000) return "write_note requires text (<=20000 chars)";
+    }
+  }
   const gitAction = typeof action === "string" && action.startsWith("git_");
   if (gitAction || p.read_query === "git_status") {
     if (mode !== "full_pc") return "git tools require full_pc mode (user opt-in in desktop settings)";
@@ -137,6 +149,15 @@ export function validatePcParams(toolId: string, p: Record<string, unknown>): st
 export const isRiskyPcAction = (p: Record<string, unknown>): boolean =>
   RISKY_RE.test(`${String(p.element_name ?? "")} ${String(p.selector ?? "")}`);
 
+/** Mark-pattern outcome honesty (clean-room): done only when the
+ *  desktop read the result back from the OS (verified:true);
+ *  dispatched-but-unread = unverified, never spoken as success. */
+export type PcOutcomeKind = "done" | "unverified" | "failed";
+export function classifyPcOutcome(result: PcResult): PcOutcomeKind {
+  if (!result.ok) return "failed";
+  const o = result.output as Record<string, unknown> | undefined;
+  return o?.verified === true ? "done" : "unverified";
+}
 /** Truncation-safe: slicing JSON mid-string must never throw. */
 export function truncateOutput(output: unknown): unknown {
   let text: string;
