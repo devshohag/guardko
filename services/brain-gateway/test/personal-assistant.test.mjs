@@ -280,3 +280,31 @@ test("Step3 minors: mail private host blocked, job stream cap", async () => {
   }) });
   await assert.rejects(() => big.search(".NET"), /job sources unavailable/);
 });
+
+test("cloud TTS: Bangla via Gemini speech, PCM wrapped to WAV, mock honest", async () => {
+  const pcm = Buffer.alloc(4800, 7);
+  let seen;
+  const llm = new GeminiLlmRouter({
+    apiKey: "test-gemini-key-0123456789abcdef",
+    fetchImpl: async (url, init) => {
+      seen = { url: String(url), init };
+      return new Response(JSON.stringify({ candidates: [{ content: { role: "model",
+        parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000",
+          data: pcm.toString("base64") } }] } }] }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+  const r = await llm.synthesize({ text: "কেমন আছো bro?", language: "bn-BD" });
+  assert.equal(r.mock, false); assert.equal(r.mimeType, "audio/wav");
+  const wav = Buffer.from(r.audioBase64, "base64");
+  assert.equal(wav.subarray(0, 4).toString(), "RIFF");
+  assert.equal(wav.length, 44 + pcm.length);
+  assert.equal(wav.readUInt32LE(24), 24000);
+  const body = JSON.parse(seen.init.body);
+  assert.deepEqual(body.generationConfig.responseModalities, ["AUDIO"]);
+  assert.equal(body.generationConfig.speechConfig.languageCode, "bn-BD");
+  assert.ok(seen.url.includes("tts"));
+  assert.ok(!seen.url.includes("test-gemini-key"));
+  const stub = await new GeminiLlmRouter().synthesize({ text: "হ্যালো", language: "bn-BD" });
+  assert.equal(stub.mock, true); assert.equal(stub.audioBase64, "");
+});

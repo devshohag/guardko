@@ -378,7 +378,7 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
             : method === "GET" && path === "/v1/stream"
               ? "stream"
               : (method === "POST" || method === "PUT") &&
-                  ["/v1/transcribe", "/v1/cv", "/v1/profile", "/v1/config/session"].includes(path)
+                  ["/v1/transcribe", "/v1/tts", "/v1/cv", "/v1/profile", "/v1/config/session"].includes(path)
                 ? "transcribe"
                 : path.startsWith("/v1/pc/commands/")
                   ? "pc"
@@ -457,9 +457,9 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
     const approveMatch = /^\/v1\/approve\/([^/]+)$/.exec(path);
     const dismissMatch = /^\/v1\/dismiss\/([^/]+)$/.exec(path);
     const isPostRoute =
-      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || path === "/v1/transcribe" || path === "/v1/cv" || path === "/v1/profile" || path === "/v1/config/session" || approveMatch || dismissMatch;
+      path === "/v1/execute" || path === "/v1/events/ingest" || path === "/v1/chat" || path === "/v1/transcribe" || path === "/v1/tts" || path === "/v1/cv" || path === "/v1/profile" || path === "/v1/config/session" || approveMatch || dismissMatch;
     if (!isPostRoute) {
-      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest", "/v1/desktop/heartbeat", "/v1/desktop/presence", "/v1/transcribe", "/v1/cv", "/v1/profile", "/v1/config/session"];
+      const known = ["/v1/tools", "/v1/character/state", "/v1/character/ack", "/v1/audit", "/v1/chat", "/v1/stream", "/v1/execute", "/v1/events/ingest", "/v1/desktop/heartbeat", "/v1/desktop/presence", "/v1/transcribe", "/v1/tts", "/v1/cv", "/v1/profile", "/v1/config/session"];
       return sendError(res, known.includes(path) ? 405 : 404, known.includes(path) ? "method not allowed" : "not found");
     }
     if (method !== "POST" && !(path === "/v1/profile" && method === "PUT")) {
@@ -588,6 +588,34 @@ export function createBrainGateway(options: BrainGatewayOptions): BrainGateway {
         return sendJson(res, 200, { ...result, engine: result.mock ? "none" : "gemini-audio" });
       } catch {
         return sendError(res, 502, "transcription unavailable; client may fall back to Web Speech");
+      }
+    }
+    if (path === "/v1/tts") {
+      // Cloud TTS for replies (Bangla when PC has no bn voice).
+      // Authenticated + rate-limited above; text capped; mock is
+      // labelled so desktop falls back to local speechSynthesis.
+      const b = (body.value ?? {}) as Record<string, unknown>;
+      const text = typeof b.text === "string" ? b.text.trim() : "";
+      if (!text || text.length > 600) {
+        return sendError(res, 400, "text required (max 600 chars)");
+      }
+      if (!llm.synthesize) {
+        return sendJson(res, 200, { audio_base64: "", mime_type: "",
+          language: "unknown", mock: true, engine: "none" });
+      }
+      try {
+        const result = await llm.synthesize({
+          text,
+          ...(typeof b.language === "string" ? { language: b.language } : {}),
+        });
+        return sendJson(res, 200, {
+          audio_base64: result.audioBase64, mime_type: result.mimeType,
+          language: result.language, mock: result.mock,
+          ...(result.model ? { model: result.model } : {}),
+          engine: result.mock ? "none" : "gemini-tts",
+        });
+      } catch {
+        return sendError(res, 502, "cloud TTS unavailable; client may fall back to local voice");
       }
     }
     // POST /v1/chat
