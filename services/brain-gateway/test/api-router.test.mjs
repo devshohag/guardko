@@ -246,7 +246,7 @@ describe("Gemini Step2 review fixes", () => {
     });
     assert.ok(reply.error);
     assert.equal(models.length, 1);
-    assert.match(models[0], /flash-lite/);
+    assert.match(models[0], /gemini-helium/);
   });
 
   test("English default: stub/help in English, Banglish matched", async () => {
@@ -384,5 +384,18 @@ describe("wizard session config (Step 6)", () => {
     assert.throws(() => r.configureSession({ provider: "ollama", apiKey: KEY }), /provider must be/);
     assert.throws(() => r.configureSession({ provider: "groq", apiKey: "short" }), /api_key/);
     assert.equal(r.provider, "groq"); // failed config does not clobber
+  });
+
+  test("model picker: helium default, Flash-Lite/custom session, model-only reuses same-provider key", () => {
+    const r = router({ GEMINI_API_KEY: KEY }, async () => jsonResponse({}));
+    assert.equal(r.model, "gemini-helium");
+    let summary = r.configureSession({ provider: "gemini", model: "gemini-3.5-flash-lite" });
+    assert.equal(summary.small_model, "gemini-3.5-flash-lite");
+    summary = r.configureSession({ provider: "gemini", model: "my-custom-model" });
+    assert.equal(summary.small_model, "my-custom-model");
+    assert.throws(() => r.configureSession({ provider: "gemini", model: "bad model!" }), /plain model id/);
+    assert.equal(r.model, "my-custom-model"); // invalid model does not clobber
+    assert.throws(() => r.configureSession({ provider: "groq", model: "llama-x" }), /api_key is required/);
+    assert.equal(r.provider, "gemini");
   });
 });
