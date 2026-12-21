@@ -6,7 +6,7 @@ import { SseParser } from "./logic/sseParser.mjs";
 import { redact, validateBrainUrl } from "./logic/redact.mjs";
 import { OperationTracker, isAbortError } from "./logic/opTracker.mjs";
 import { VoiceSession, normalizeVoiceLang, resolveVoiceLang, detectTextLang, pickVoice } from "./logic/voice.mjs";
-import { VadDetector, Conversation, SpeakDedupe, rmsOf } from "./logic/conversation.mjs";
+import { VadDetector, Conversation, SpeakDedupe, rmsOf, withTimeout, isEchoOfReply } from "./logic/conversation.mjs";
 import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase, normalizeAssistantName, TALKING_IDLE_MS } from "./logic/wakeWord.mjs";
 import { spokenLang, isBanglaUi, decideQuietSegment, LiveTranscript, phaseLabel } from "./logic/assistantLoop.mjs";
 import { createBrainClient, assertSettingsValid } from "./logic/brainClient.mjs";
@@ -487,7 +487,7 @@ async function speak(text, replyId) {
   stopSpeaking();
   const gen = speakGen;
   const lang = state.settings.voiceLang !== "auto"
-    ? state.settings.voiceLang : detectTextLang(clean);
+    ? spokenLang(state.settings.voiceLang) : detectTextLang(clean);
   refreshVoices();
   const voice = pickVoice(cachedVoices, lang);
   // Bangla (or no matching local voice) -> cloud first; else local.
@@ -538,6 +538,8 @@ const talking = new TalkingMode();
 let wakeRec = null, wakeTimer = null, wakeSuppressed = false;
 let pendingWakeCommand = "";
 let lastReplyAt = null; // null = first turn after wake/manual (directed)
+let voiceTurn = 0; // stale async turns must not overwrite a newer turn
+let lastReplyText = ""; // echo guard: own TTS heard back != user
 let turnRec = null; // {rec, chunks:[{blob,at}], startedAt}
 const bnUi = () => isBanglaUi(state.settings.voiceLang);
 function convoStatus(phase) {
@@ -565,6 +567,7 @@ function stopRecorder(holder) {
   return new Promise((resolve) => {
     if (!holder || holder.rec.state === "inactive") return resolve(holder);
     holder.rec.onstop = () => resolve(holder);
+    setTimeout(() => resolve(holder), 1500); // onstop may never fire
     try { holder.rec.stop(); } catch { resolve(holder); }
   });
 }
@@ -587,7 +590,7 @@ function startInterim() {
     rec.lang = spokenLang(state.settings.voiceLang);
     rec.interimResults = true; rec.continuous = true;
     rec.onresult = (e) => {
-      const text = [...e.results].map((r) => r[0].transcript).join("").trim();
+      const text = [...e.results].slice(e.resultIndex ?? 0).filter((r) => !r.isFinal).map((r) => r[0].transcript).join("").trim();
       if (text && convo.state === "listening") setLive(liveTranscript.interim(text));
     };
     rec.onerror = () => stopInterim();
@@ -600,8 +603,8 @@ async function beginListeningTurn(existing = null) {
   state.listening = true; $("mic-btn").classList.add("listening"); render();
   convoStatus("listening"); startInterim();
   turnRec = existing ?? startRecorder();
-  const vad = new VadDetector({ silenceMs: 1600, minSpeechMs: 450 });
-  if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 400; vad.lastVoiceAt = Date.now(); }
+  const vad = new VadDetector({ silenceMs: 1400, minSpeechMs: 200 }); // short "হ্যাঁ/yes" counts
+  if (existing) { vad.speaking = true; vad.speechStartAt = Date.now() - 200; vad.lastVoiceAt = Date.now(); }
   const turnStart = Date.now();
   let heardSpeech = !!existing;
   clearVad();
@@ -620,31 +623,36 @@ async function beginListeningTurn(existing = null) {
   }, 50);
 }
 async function transcribeBlob(blob) {
-  return brain.fetchJson("/v1/transcribe", { method: "POST", body: {
+  return withTimeout(brain.fetchJson("/v1/transcribe", { method: "POST", body: {
     audio_base64: await blobToBase64(blob),
     mime_type: blob.type, language: spokenLang(state.settings.voiceLang),
-  } });
+  } }), 25_000, "transcribe");
 }
 async function finishTurn() {
   if (convo.state !== "listening") return;
+  const turn = ++voiceTurn;
   convo.next("speech-end"); // -> thinking
   stopInterim();
   state.listening = false; render(); convoStatus("thinking");
   const holder = await stopRecorder(turnRec); turnRec = null;
-  if (!convo.active) return;
+  if (!convo.active || turn !== voiceTurn) return;
   const blob = new Blob(holder.chunks.map((c) => c.blob),
     { type: holder.rec.mimeType || "audio/webm" });
   let text = "";
   try {
-    if (blob.size < 1200) throw new Error("too short");
+    if (blob.size < 500) throw new Error("too short");
     const data = await transcribeBlob(blob);
     text = String(data.text ?? "").trim();
     if (!text || data.mock) throw new Error("empty transcript");
   } catch {
-    if (!convo.active) return;
+    if (!convo.active || turn !== voiceTurn) return;
     convo.next("error"); // back to listening, call survives
     setStatus(bnUi() ? "শুনতে পাইনি, আবার বলো…" : "Didn't catch that — say it again…");
     return beginListeningTurn();
+  }
+  if (turn !== voiceTurn) return;
+  if (isEchoOfReply(text, lastReplyText)) { // own voice via speakers
+    convo.next("error"); return beginListeningTurn();
   }
   setLive(liveTranscript.final(text));
   return respondToText(text);
@@ -675,8 +683,10 @@ async function respondToText(text) {
     return;
   }
   openDrawer();
+  const turn = ++voiceTurn;
   const reply = await sendChat(text, { speakReply: false });
-  if (!convo.active) return;
+  if (!convo.active || turn !== voiceTurn) return;
+  lastReplyText = reply?.text ?? "";
   if (!reply?.text) { convo.next("error"); return beginListeningTurn(); }
   convo.next("reply"); // -> speaking
   convoStatus("speaking"); render();
@@ -698,7 +708,8 @@ async function respondToText(text) {
       beginListeningTurn(bargeRec);
     }
   }, 50);
-  await speak(reply.text, reply.id);
+  await withTimeout(speak(reply.text, reply.id), 60_000, "speak").catch(() => {});
+  if (turn !== voiceTurn) return;
   lastReplyAt = Date.now();
   clearVad();
   if (barged || !convo.active || convo.state !== "speaking") return;
@@ -742,6 +753,7 @@ function stopConversation(note = true) {
     if (state.settings.talkingMode && !wakeSuppressed) startWakeListener();
     return;
   }
+  voiceTurn++;
   convo.next("stop");
   clearVad(); stopSpeaking();
   if (turnRec) { stopRecorder(turnRec); turnRec = null; }
@@ -784,7 +796,7 @@ function startWebSpeechCall() {
   const cmd = pendingWakeCommand; pendingWakeCommand = "";
   if (cmd) { convo.next("speech-end"); convoStatus("thinking");
     respondToText(cmd); return; }
-  let idleTimer = null;
+  let idleTimer = null, restarts = 0;
   const armIdle = () => {
     clearTimeout(idleTimer);
     if (!state.settings.talkingMode) return;
@@ -803,6 +815,7 @@ function startWebSpeechCall() {
     state.recognition = rec; state.listening = true;
     $("mic-btn").classList.add("listening"); render(); convoStatus("listening");
     rec.onresult = async (e) => {
+      restarts = 0;
       const results = [...e.results].map((r) => ({ isFinal: r.isFinal, transcript: r[0].transcript }));
       const { submit } = session.handle(results);
       if (!submit || convo.state !== "listening") return;
@@ -823,16 +836,24 @@ function startWebSpeechCall() {
         await speak(bnUi() ? "ঠিক আছে, চুপ থাকলাম।" : "Okay, going quiet.");
         stopConversation(false); convoStatus("quiet"); return;
       }
+      if (isEchoOfReply(submit, lastReplyText)) { convo.next("error"); armIdle(); return listen(); }
+      const turn = ++voiceTurn;
       const reply = await sendChat(submit, { speakReply: false });
-      if (!convo.active) return;
+      if (!convo.active || turn !== voiceTurn) return;
+      lastReplyText = reply?.text ?? "";
       if (!reply?.text) { convo.next("error"); armIdle(); return listen(); }
       convo.next("reply"); convoStatus("speaking");
-      await speak(reply.text, reply.id); lastReplyAt = Date.now();
-      if (!convo.active || convo.state !== "speaking") return;
+      await withTimeout(speak(reply.text, reply.id), 60_000, "speak").catch(() => {});
+      if (!convo.active || convo.state !== "speaking" || turn !== voiceTurn) return;
+      lastReplyAt = Date.now();
       convo.next("spoken"); armIdle(); listen();
     };
     rec.onend = () => {
-      if (convo.active && convo.state === "listening") setTimeout(listen, 300); };
+      // Restart with backoff + cap: an erroring engine restarting
+      // every 300ms forever hangs the drawer and burns CPU.
+      if (!convo.active || convo.state !== "listening") return;
+      if (++restarts > 8) { setStatus("Mic speech engine keeps stopping — tap mic to retry."); return; }
+      setTimeout(listen, Math.min(300 * restarts, 3000)); };
     rec.onerror = (e) => { if (e.error !== "aborted" && e.error !== "no-speech") setStatus(`Mic: ${e.error}`); };
     try { rec.start(); } catch { setTimeout(listen, 500); }
   };
@@ -888,7 +909,7 @@ async function startWakeListener() {
       { type: done.rec.mimeType || "audio/webm" });
     let text = "";
     try {
-      if (blob.size < 1200) throw new Error("too short");
+      if (blob.size < 500) throw new Error("too short");
       const data = await transcribeBlob(blob);
       if (!data.mock) text = String(data.text ?? "").trim();
     } catch { /* stay quiet, keep listening */ }
