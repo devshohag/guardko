@@ -621,8 +621,10 @@ test("voice call: VAD auto-send on pause, blip ignored, barge-in strict", () => 
   assert.equal(barge.push(0.05, 0), null); // own-voice echo level
   assert.equal(barge.push(0.05, 500), null);
   barge.push(0.25, 1000);
-  assert.equal(barge.push(0.25, 1150), null); // sustained 220ms
-  assert.equal(barge.push(0.25, 1250), "speech-start"); // interrupt
+  assert.equal(barge.push(0.25, 1500), null); // side-talk: needs 700ms sustained
+  assert.equal(barge.push(0.25, 1750), "speech-start"); // real interrupt
+  const echo = new VadDetector({ bargeIn: true });
+  echo.push(0.12, 0); assert.equal(echo.push(0.12, 2000), null); // below barge threshold
   assert.ok(rmsOf(new Float32Array([0.5, -0.5])) > 0.49);
 });
 test("voice call: turn loop, barge-in, error survives, speak dedupe", () => {
@@ -645,15 +647,32 @@ test("voice call: turn loop, barge-in, error survives, speak dedupe", () => {
   assert.match(main, /cloudFirst/); // Bangla cloud TTS first
 });
 
-import { TalkingMode, matchWakeWord, isStopPhrase,
+import { TalkingMode, matchWakeWord, classifyDirectedSpeech, isStopPhrase,
   normalizeAssistantName, TALKING_IDLE_MS } from "../src/logic/wakeWord.mjs";
 test("talking mode: wake name default/custom, command, stop, quiet loop", () => {
   assert.equal(normalizeAssistantName(""), "Guardko");
   assert.equal(normalizeAssistantName("  Milo   Fox "), "Milo Fox");
   // Default name: English, Banglish wobble, Bangla script.
-  assert.deepEqual(matchWakeWord("Guardko"), { matched: true, command: "" });
+  assert.deepEqual(matchWakeWord("Guardko"), { matched: true, directed: true, command: "" });
   assert.deepEqual(matchWakeWord("guardko mail check koro"),
-    { matched: true, command: "mail check koro" });
+    { matched: true, directed: true, command: "mail check koro" });
+  // Side-talk: name buried in someone else's sentence -> ignore.
+  const side = matchWakeWord("kalke guardko niye onek kotha hoiche office e", "Guardko");
+  assert.equal(side.matched, true); assert.equal(side.directed, false);
+  assert.equal(matchWakeWord("hey Sunera mail check koro", "Sunera").directed, true);
+  // Directed classification by phase.
+  assert.equal(classifyDirectedSpeech("office e guardko niye kotha hocche", "Guardko",
+    { phase: "quiet" }).directed, false);
+  assert.equal(classifyDirectedSpeech("Sunera edge open koro", "Sunera",
+    { phase: "quiet" }).command, "edge open koro");
+  assert.equal(classifyDirectedSpeech("aro bolo", "Sunera",
+    { phase: "listening", msSinceReply: 3000 }).directed, true); // follow-up window
+  assert.equal(classifyDirectedSpeech("tumi kalke office jaba naki", "Sunera",
+    { phase: "listening", msSinceReply: 60_000 }).directed, false); // background
+  assert.equal(classifyDirectedSpeech("Sunera tham", "Sunera",
+    { phase: "speaking" }).directed, true);
+  assert.equal(classifyDirectedSpeech("na na ami oke bolchilam kalke jabo", "Sunera",
+    { phase: "speaking" }).directed, false); // side-talk must not cut reply
   assert.equal(matchWakeWord("gardko shuno").matched, true);
   assert.equal(matchWakeWord("গার্ডকো শোনো").matched, true);
   assert.equal(matchWakeWord("ajke weather kemon").matched, false);
@@ -680,6 +699,9 @@ test("talking mode: wake name default/custom, command, stop, quiet loop", () => 
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
   assert.match(main, /startWakeListener/); assert.match(main, /matchWakeWord/);
   assert.match(main, /TALKING_IDLE_MS/); assert.match(main, /syncTalkingMode\(\)/);
+  assert.match(main, /classifyDirectedSpeech/); assert.match(main, /hit\.directed/);
+  assert.match(html, /id="settings-cv"/); assert.match(main, /settings-cv-upload/);
+  assert.match(main, /cv_upload/); // Downloads CV stripped before Brain result
   const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
   assert.match(rust, /talking_mode: false/);
   assert.match(rust, /assistant_name: default_assistant_name\(\)/);
