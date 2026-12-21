@@ -105,7 +105,8 @@ function validateToolParams(
   errors: string[],
   path: string,
 ): void {
-  rejectUnknownKeys(params, tool.requiredParams, errors, `${path}.`);
+  rejectUnknownKeys(params, [...tool.requiredParams, ...(tool.optionalParams ?? [])], errors, `${path}.`);
+  for (const param of tool.optionalParams ?? []) { const v=params[param]; if (v!==undefined && !isNonEmptyString(v)) errors.push(`${path}.${param} must be a non-empty string`); }
   for (const param of tool.requiredParams) {
     const value = params[param];
     if (value === undefined) {

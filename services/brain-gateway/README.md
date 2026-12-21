@@ -63,10 +63,23 @@ Run: `BRAIN_API_TOKEN=... KELLA_APPROVAL_SECRET=... node services/brain-gateway/
 | `POST /v1/events/ingest` | Bearer | Critical → mood `alert` + offline brief; warn → brief; info → bubble only. `summary` capped at 500 chars (`400` beyond) |
 | `GET /v1/character/state` | Bearer | CharacterSync contract, incl. `connectors` mode summary (`kella`/`wp`/`mailmon`/`vps`: live/mock/not_configured/polling/not_connected + `aggregate`). Clients show "All Systems Protected" only when aggregate is `live` |
 | `POST /v1/character/ack` | Bearer | Drain offline brief |
-| `GET/POST /v1/chat` | Bearer | Synced chat history; Gemini LLM reply with gate-checked tool calls (labelled stub without `GEMINI_API_KEY`) |
+| `GET/POST /v1/chat` | Bearer | Synced chat history; minimal-cost API-router reply (provider/tier/api_calls in `llm`) with gate-checked tool calls (labelled stub without a BYO key) |
 | `GET /v1/audit?limit=` | Bearer | Recent audit entries (hashes only, no secrets) |
 | `GET /v1/stream` | Bearer | WebSocket upgrade (server→client frames, ping/pong/close) or SSE fallback; header auth only, no query tokens |
 
+- **Minimal-cost API router** (`src/apiRouter.ts`, Step 2): BYO key,
+  cloud only, **no local model**. `GUARDKO_LLM_PROVIDER` =
+  `gemini` (default) | `claude` | `openai` | `groq` | `deepseek`;
+  3 adapters (Gemini, Claude, OpenAI-compatible for OpenAI/Groq/
+  DeepSeek), dotted tool ids mapped to `kella__block_ip` at the edge.
+  4 tiers: Tier 0 deterministic local commands (threats/metrics/audit/
+  mail queue, zero API cost) → Tier 1 identical-repeat cache → Tier 2
+  small model (`GUARDKO_LLM_SMALL_MODEL`) → Tier 3 big model
+  (`GUARDKO_LLM_BIG_MODEL`, explicit/complex/failure only). Per-task
+  budget: `GUARDKO_LLM_TASK_BUDGET_TOKENS` (default 20000) +
+  `GUARDKO_LLM_TASK_MAX_API_CALLS` (default 6). Keys travel only in
+  headers and are redacted from errors/replies; private/local base
+  URLs are rejected.
 - **Gemini LLM router** (`src/llmGemini.ts`): set `GEMINI_API_KEY`
   (Google AI Studio → Get API key; key goes only in the `x-goog-api-key`
   header, never URL/logs), optional `GEMINI_MODEL` (default
