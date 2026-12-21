@@ -16,6 +16,29 @@ export const PROVIDERS = [
 ];
 export const normalizeProvider = (v) =>
   PROVIDERS.some((p) => p.id === v) ? v : "gemini";
+/** Curated Gemini choices; custom is an Advanced escape hatch for
+ *  per-project limits/deprecations. Helium is the standard default;
+ *  free quota is per project, not a fixed request count. */
+export const DEFAULT_MODEL = "gemini-helium";
+export const FLASH_LITE_MODEL = "gemini-3.5-flash-lite";
+export const MODEL_CHOICES = [
+  { id: DEFAULT_MODEL, label: "Gemini Helium (default)" },
+  { id: FLASH_LITE_MODEL, label: "Gemini Flash-Lite (lightweight)" },
+  { id: "custom", label: "Custom model ID (Advanced)" },
+];
+export const normalizeModelChoice = (v) =>
+  MODEL_CHOICES.some((m) => m.id === v) ? v : DEFAULT_MODEL;
+export const normalizeCustomModel = (v) => String(v ?? "").trim().slice(0, 128);
+export function validateModel(choice, customModel) {
+  const c = normalizeModelChoice(choice);
+  if (c !== "custom") return { ok: true, model: c };
+  const model = normalizeCustomModel(customModel);
+  return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model)
+    ? { ok: true, model }
+    : { ok: false, error: "Enter a plain custom model ID (letters, digits, . _ : / -)." };
+}
+export const resolveModel = (choice, customModel) =>
+  validateModel(choice, customModel).model ?? DEFAULT_MODEL;
 /** First run = wizard never finished. Existing configured users skip. */
 export const needsWizard = (s) => !s?.wizardDone && !(String(s?.brainToken ?? "").trim().length >= 16);
 /** Format-only key check (live test = Brain /health + provider ping note). */
@@ -48,6 +71,8 @@ export function wizardSettings(input) {
     voiceLang: String(input.voiceLang || "auto"),
     pcMode: input.pcMode === "full_pc" ? "full_pc" : "isolated",
     provider: normalizeProvider(input.provider),
+    modelChoice: normalizeModelChoice(input.modelChoice),
+    customModel: normalizeCustomModel(input.customModel),
     wizardDone: true,
   };
 }

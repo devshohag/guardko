@@ -48,6 +48,9 @@
       </div>
       <div class="wizard-pane" data-step="provider" hidden>
         <label>AI provider <select id="wiz-provider"></select></label>
+        <label>Model <select id="wiz-model"></select></label>
+        <label id="wiz-custom-model-wrap" hidden>Custom model ID <input id="wiz-custom-model" type="text" maxlength="128" autocomplete="off" placeholder="provider-model-id" /></label>
+        <p class="hint">Gemini Helium is the default. Free limits are per project (check AI Studio), not a fixed request count.</p>
         <label>Your API key <input id="wiz-key" type="password" autocomplete="off" placeholder="Paste your own key" /></label>
         <button id="wiz-test-key" type="button">Test key</button>
         <p class="hint" id="wiz-key-note"></p>
@@ -72,6 +75,10 @@
     <form id="settings" hidden>
       <label>Brain URL <input id="brain-url" type="url" placeholder="https://brain.example.com" autocomplete="off" /></label>
       <label>Brain token <input id="brain-token" type="password" placeholder="Bearer token" autocomplete="off" /></label>
+      <label>AI provider <select id="settings-provider"></select></label>
+      <label>Model <select id="settings-model"></select></label>
+      <label id="settings-custom-model-wrap" hidden>Custom model ID <input id="settings-custom-model" type="text" maxlength="128" autocomplete="off" placeholder="provider-model-id" /></label>
+      <p class="hint">Gemini Helium is the standard default; Flash-Lite is the lightweight fallback. Free limits are per project, not a fixed request count. Changing provider needs that provider's key in the wizard/session; changing only the model reuses the Brain's current key.</p>
       <label title="Disable all animations to save battery/GPU">
         <input id="low-power" type="checkbox" /> Low Power (Static)
       </label>
